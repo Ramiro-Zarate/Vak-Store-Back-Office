@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useStoreData } from '../../hooks/useStoreData'
 import { useNotice } from '../../hooks/useNotice'
-import { fetchStockMovements, setVariantStock } from '../../lib/api'
+import { fetchStockMovements, setVariantStock, updateProductActive } from '../../lib/api'
 import { formatDate, formatMoney, formatTime, toNumber } from '../../lib/format'
 import { variantLabel } from '../../lib/variant'
 import Card from '../../components/common/Card/Card'
@@ -46,6 +46,9 @@ export default function Stock() {
   const [movements, setMovements] = useState([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState('')
+
+  const [toggleTarget, setToggleTarget] = useState(null)
+  const [toggling, setToggling] = useState(false)
 
   const rows = useMemo(
     () =>
@@ -187,6 +190,28 @@ export default function Stock() {
     }
   }
 
+  async function handleToggleProduct() {
+    if (!toggleTarget) return
+    const nextActive = toggleTarget.products?.is_active === false
+    setToggling(true)
+    clear()
+    try {
+      await updateProductActive(toggleTarget.product_id, nextActive)
+      setToggleTarget(null)
+      await refresh()
+      notifySuccess(nextActive ? 'Producto activado.' : 'Producto desactivado.')
+    } catch (err) {
+      notifyError(err.message ?? 'Error al actualizar el producto.')
+    } finally {
+      setToggling(false)
+    }
+  }
+
+  const toggleProduct = toggleTarget?.products ?? null
+  const toggleProductVariantCount = toggleTarget
+    ? (variants ?? []).filter((variant) => variant.product_id === toggleTarget.product_id).length
+    : 0
+
   if (loading) return <Spinner />
 
   if (error) {
@@ -280,7 +305,14 @@ export default function Stock() {
 
           return (
             <tr key={variant.id}>
-              <td>{variant.products?.name ?? '—'}</td>
+              <td>
+                <div>{variant.products?.name ?? '—'}</div>
+                {variant.products?.is_active === false && (
+                  <div className={styles.productState}>
+                    <Badge tone="amber">Inactivo</Badge>
+                  </div>
+                )}
+              </td>
               <td className={styles.mono}>{variantLabel(variant)}</td>
               <td>{formatMoney(variant.price)}</td>
               <td>
@@ -308,6 +340,20 @@ export default function Stock() {
                   >
                     Historial
                   </button>
+                  {variant.products && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setToggleTarget(variant)}
+                      title={
+                        variant.products.is_active === false
+                          ? 'Activar el producto completo'
+                          : 'Desactivar el producto completo'
+                      }
+                    >
+                      {variant.products.is_active === false ? 'Activar' : 'Desactivar'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
@@ -370,6 +416,53 @@ export default function Stock() {
                 </div>
               )
             })}
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        title={toggleProduct?.is_active === false ? 'Activar producto' : 'Desactivar producto'}
+        open={Boolean(toggleTarget)}
+        onClose={() => {
+          if (!toggling) setToggleTarget(null)
+        }}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setToggleTarget(null)}
+              disabled={toggling}
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleToggleProduct}
+              disabled={toggling}
+            >
+              {toggling
+                ? 'Guardando…'
+                : toggleProduct?.is_active === false
+                  ? 'Activar producto'
+                  : 'Desactivar producto'}
+            </button>
+          </>
+        }
+      >
+        {toggleProduct && (
+          <div className={styles.confirm}>
+            <p>
+              Vas a {toggleProduct.is_active === false ? 'activar' : 'desactivar'}{' '}
+              <strong>{toggleProduct.name}</strong>.
+            </p>
+            <p className={styles.sub}>
+              {toggleProductVariantCount} variante(s) del producto.{' '}
+              {toggleProduct.is_active === false
+                ? 'Vuelve a mostrarse en la web y en Ventas.'
+                : 'Dejan de mostrarse en la web y en Ventas. El stock se conserva.'}
+            </p>
           </div>
         )}
       </Modal>

@@ -115,6 +115,7 @@ Dashboard (KPIs + gráfica) y Reportes cuentan **únicamente** pedidos con statu
 - Motivos: `manual` (ajuste en Stock), `sale` (venta manual), `cancel` (cancelación), `create` (alta de variante), `web` (tienda).
 - Las RPC setean `app.stock_reason` y `app.stock_order_id` con `set_config(..., true)` antes de tocar el stock; el trigger los lee. Si no están seteados, usa `create` para INSERT y `web` para UPDATE.
 - En Stock, **Historial** (global en la toolbar o por variante) muestra los últimos 100 movimientos. La tabla es **solo lectura** para admins: no se puede editar ni borrar desde el cliente.
+- Desde Stock también se puede **activar/desactivar el producto completo** (con confirmación). Afecta a todas sus variantes: el stock se conserva y el producto se oculta de la web y de Ventas. Los productos inactivos siguen visibles en Stock con el badge **Inactivo**.
 - Categorías canónicas: `camisetas`, `shorts`, `camperas`. Versiones: `fan`, `jugador`, `retro`. Talles sugeridos: XS…3XL. Ligas canónicas en `src/lib/catalog.js`.
 - `normalize_catalog.sql` deja los datos existentes alineados con esas reglas.
 

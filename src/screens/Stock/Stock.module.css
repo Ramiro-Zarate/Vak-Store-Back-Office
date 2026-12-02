@@ -129,8 +129,23 @@
 .rowActions {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 6px;
   white-space: nowrap;
+}
+
+.productState {
+  margin-top: 4px;
+}
+
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.confirm p {
+  margin: 0;
 }
 
 .historyList {
