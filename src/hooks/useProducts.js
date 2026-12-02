@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchProducts } from '../lib/api'
 
 export function useProducts() {
   const [products, setProducts] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [reloadKey, setReloadKey] = useState(0)
+
+  const hasDataRef = useRef(false)
+  const loadRef = useRef(null)
 
   useEffect(() => {
     let cancelled = false
@@ -16,27 +18,34 @@ export function useProducts() {
         if (cancelled) return
         setProducts(data)
         setError('')
+        hasDataRef.current = true
       } catch (err) {
         if (cancelled) return
-        setError(err.message ?? 'No se pudieron cargar los productos.')
+        if (!hasDataRef.current) {
+          setError(err.message ?? 'No se pudieron cargar los productos.')
+        }
       } finally {
         if (!cancelled) setLoading(false)
       }
     }
 
+    loadRef.current = load
     load()
+
     return () => {
       cancelled = true
+      loadRef.current = null
     }
-  }, [reloadKey])
+  }, [])
+
+  const refresh = useCallback(async () => {
+    await loadRef.current?.()
+  }, [])
 
   return {
     products,
     loading,
     error,
-    refresh: () => {
-      setLoading(true)
-      setReloadKey((key) => key + 1)
-    },
+    refresh,
   }
 }

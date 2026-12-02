@@ -32,6 +32,13 @@ export function formatDate(value) {
   })
 }
 
+export function formatTime(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return date.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })
+}
+
 export function formatDateShort(value) {
   if (!value) return '—'
   const date = new Date(value)

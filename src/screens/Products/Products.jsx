@@ -2,8 +2,26 @@ import { Fragment, useMemo, useState } from 'react'
 import { useStoreData } from '../../hooks/useStoreData'
 import { useProducts } from '../../hooks/useProducts'
 import { useNotice } from '../../hooks/useNotice'
-import { upsertCost, updateProductActive, createProduct, createVariant } from '../../lib/api'
+import {
+  upsertCost,
+  updateProductActive,
+  createProduct,
+  updateProduct,
+  createVariant,
+} from '../../lib/api'
 import { formatMoney, toNumber } from '../../lib/format'
+import {
+  LEAGUES,
+  PRODUCT_CATEGORIES,
+  PRODUCT_CATEGORY_LABELS,
+  VARIANT_SIZES,
+  VARIANT_VERSIONS,
+  VARIANT_VERSION_LABELS,
+  categoryOptions,
+  normalizeCategory,
+  normalizeLeague,
+  normalizeText,
+} from '../../lib/catalog'
 import { variantShortLabel } from '../../lib/variant'
 import Card from '../../components/common/Card/Card'
 import Table from '../../components/common/Table/Table'
@@ -14,8 +32,22 @@ import PageHeader from '../../components/common/PageHeader/PageHeader'
 import Spinner from '../../components/common/Spinner/Spinner'
 import styles from './Products.module.css'
 
-const emptyProduct = { name: '', category: 'camiseta', description: '', is_active: true }
-const emptyVariant = { version: '', size: '', club: '', league: '', price: '', stock_quantity: 0 }
+const emptyProduct = {
+  name: '',
+  category: PRODUCT_CATEGORIES[0],
+  description: '',
+  is_active: true,
+  is_featured: false,
+}
+
+const emptyVariant = {
+  version: VARIANT_VERSIONS[1],
+  size: '',
+  club: '',
+  league: '',
+  price: '',
+  stock_quantity: 0,
+}
 
 export default function Products() {
   const { costsByProduct, refresh: refreshStore } = useStoreData()
@@ -30,6 +62,10 @@ export default function Products() {
   const [newProduct, setNewProduct] = useState(emptyProduct)
   const [productSaving, setProductSaving] = useState(false)
   const [productError, setProductError] = useState('')
+
+  const [editProduct, setEditProduct] = useState(null)
+  const [editSaving, setEditSaving] = useState(false)
+  const [editError, setEditError] = useState('')
 
   const [variantProduct, setVariantProduct] = useState(null)
   const [newVariant, setNewVariant] = useState(emptyVariant)
@@ -49,8 +85,7 @@ export default function Products() {
     try {
       await upsertCost(product.id, cost)
       setCostDrafts((prev) => ({ ...prev, [product.id]: undefined }))
-      await refreshStore()
-      await refreshProducts()
+      await Promise.all([refreshStore(), refreshProducts()])
       notifySuccess(`Costo de "${product.name}" guardado (${formatMoney(cost)}).`)
     } catch (err) {
       notifyError(err.message ?? 'Error al guardar el costo.')
@@ -63,8 +98,7 @@ export default function Products() {
     clear()
     try {
       await updateProductActive(product.id, !product.is_active)
-      await refreshStore()
-      await refreshProducts()
+      await Promise.all([refreshStore(), refreshProducts()])
     } catch (err) {
       notifyError(err.message ?? 'Error al actualizar.')
     }
@@ -78,24 +112,77 @@ export default function Products() {
 
   async function handleCreateProduct(e) {
     e.preventDefault()
-    const name = newProduct.name.trim()
-    const category = newProduct.category.trim() || 'camiseta'
+    const name = normalizeText(newProduct.name)
+    const category = normalizeCategory(newProduct.category)
     if (!name) {
       setProductError('El nombre es obligatorio.')
+      return
+    }
+    if (!PRODUCT_CATEGORIES.includes(category)) {
+      setProductError('Elegí una categoría válida.')
       return
     }
     setProductSaving(true)
     setProductError('')
     try {
-      await createProduct({ name, category, description: newProduct.description.trim(), is_active: newProduct.is_active })
-      await refreshStore()
-      await refreshProducts()
+      await createProduct({
+        name,
+        category,
+        description: normalizeText(newProduct.description),
+        is_active: newProduct.is_active,
+        is_featured: newProduct.is_featured,
+      })
+      await Promise.all([refreshStore(), refreshProducts()])
       setProductOpen(false)
       notifySuccess(`Producto "${name}" creado.`)
     } catch (err) {
       setProductError(err.message ?? 'Error al crear el producto.')
     } finally {
       setProductSaving(false)
+    }
+  }
+
+  function openEditProduct(product) {
+    setEditProduct({
+      id: product.id,
+      name: product.name ?? '',
+      category: product.category ?? PRODUCT_CATEGORIES[0],
+      description: product.description ?? '',
+      is_featured: Boolean(product.is_featured),
+      images: product.images ?? [],
+    })
+    setEditError('')
+  }
+
+  async function handleUpdateProduct(e) {
+    e.preventDefault()
+    if (!editProduct) return
+    const name = normalizeText(editProduct.name)
+    const category = normalizeCategory(editProduct.category)
+    if (!name) {
+      setEditError('El nombre es obligatorio.')
+      return
+    }
+    if (!category) {
+      setEditError('La categoría es obligatoria.')
+      return
+    }
+    setEditSaving(true)
+    setEditError('')
+    try {
+      await updateProduct(editProduct.id, {
+        name,
+        category,
+        description: normalizeText(editProduct.description),
+        is_featured: editProduct.is_featured,
+      })
+      setEditProduct(null)
+      await Promise.all([refreshStore(), refreshProducts()])
+      notifySuccess(`Producto "${name}" actualizado.`)
+    } catch (err) {
+      setEditError(err.message ?? 'Error al actualizar el producto.')
+    } finally {
+      setEditSaving(false)
     }
   }
 
@@ -107,11 +194,13 @@ export default function Products() {
 
   async function handleCreateVariant(e) {
     e.preventDefault()
-    const version = newVariant.version.trim()
-    const size = newVariant.size.trim()
+    const version = normalizeText(newVariant.version)
+    const size = normalizeText(newVariant.size)
+    const club = normalizeText(newVariant.club)
+    const league = normalizeLeague(newVariant.league)
     const price = toNumber(newVariant.price)
-    if (!version) {
-      setVariantError('La versión es obligatoria.')
+    if (!VARIANT_VERSIONS.includes(version)) {
+      setVariantError('Elegí una versión válida.')
       return
     }
     if (!size) {
@@ -129,13 +218,12 @@ export default function Products() {
         product_id: variantProduct.id,
         version,
         size,
-        club: newVariant.club.trim(),
-        league: newVariant.league.trim(),
+        club,
+        league,
         price,
         stock_quantity: Math.max(0, Math.round(toNumber(newVariant.stock_quantity))),
       })
-      await refreshStore()
-      await refreshProducts()
+      await Promise.all([refreshStore(), refreshProducts()])
       setVariantProduct(null)
       notifySuccess(`Variante "${version} · ${size}" creada en "${variantProduct.name}".`)
     } catch (err) {
@@ -188,10 +276,15 @@ export default function Products() {
                   <strong>{product.name}</strong>
                   <div className={styles.sub}>
                     {product.is_active ? 'Activo' : 'Inactivo'} · {variants.length} variantes
+                    {product.is_featured && (
+                      <Badge tone="purple"> Destacado</Badge>
+                    )}
                   </div>
                 </td>
                 <td>
-                  <Badge tone="neutral">{product.category ?? '—'}</Badge>
+                  <Badge tone="neutral">
+                    {PRODUCT_CATEGORY_LABELS[product.category] ?? product.category ?? '—'}
+                  </Badge>
                 </td>
                 <td className={styles.mono}>
                   {hasVariants ? variants.slice(0, 3).map((v) => variantShortLabel(v)).join(', ') : '—'}
@@ -223,16 +316,19 @@ export default function Products() {
                 <td className={styles.actionCell}>
                   <div className={styles.buttonActions}>
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => openNewVariant(product)}>
-                    ＋ Variante
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={!changed || savingId === product.id}
-                    onClick={() => handleSaveCost(product)}
-                  >
-                    {savingId === product.id ? '…' : 'Guardar'}
-                  </button>
+                      ＋ Variante
+                    </button>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => openEditProduct(product)}>
+                      Editar
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={!changed || savingId === product.id}
+                      onClick={() => handleSaveCost(product)}
+                    >
+                      {savingId === product.id ? '…' : 'Guardar costo'}
+                    </button>
                   </div>
                 </td>
               </tr>
@@ -274,13 +370,18 @@ export default function Products() {
           </div>
           <div className="field">
             <label className="field-label" htmlFor="newProductCategory">Categoría *</label>
-            <input
+            <select
               id="newProductCategory"
-              className="input"
+              className="select"
               value={newProduct.category}
               onChange={(e) => setNewProduct({ ...newProduct, category: e.target.value })}
-              placeholder="camisetas"
-            />
+            >
+              {PRODUCT_CATEGORIES.map((category) => (
+                <option key={category} value={category}>
+                  {PRODUCT_CATEGORY_LABELS[category]}
+                </option>
+              ))}
+            </select>
           </div>
           <div className="field">
             <label className="field-label" htmlFor="newProductDescription">Descripción</label>
@@ -292,21 +393,122 @@ export default function Products() {
               onChange={(e) => setNewProduct({ ...newProduct, description: e.target.value })}
             />
           </div>
-          <div className="field">
-            <label className="field-label" htmlFor="newProductActive">Activo</label>
-            <select
-              id="newProductActive"
-              className="select"
-              value={newProduct.is_active ? 'true' : 'false'}
-              onChange={(e) => setNewProduct({ ...newProduct, is_active: e.target.value === 'true' })}
-            >
-              <option value="true">Sí</option>
-              <option value="false">No</option>
-            </select>
+          <div className={styles.grid2}>
+            <div className="field">
+              <label className="field-label" htmlFor="newProductActive">Activo</label>
+              <select
+                id="newProductActive"
+                className="select"
+                value={newProduct.is_active ? 'true' : 'false'}
+                onChange={(e) => setNewProduct({ ...newProduct, is_active: e.target.value === 'true' })}
+              >
+                <option value="true">Sí</option>
+                <option value="false">No</option>
+              </select>
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="newProductFeatured">Destacado</label>
+              <select
+                id="newProductFeatured"
+                className="select"
+                value={newProduct.is_featured ? 'true' : 'false'}
+                onChange={(e) => setNewProduct({ ...newProduct, is_featured: e.target.value === 'true' })}
+              >
+                <option value="false">No</option>
+                <option value="true">Sí</option>
+              </select>
+            </div>
           </div>
+          <p className={styles.hint}>
+            Las imágenes se cargan desde Supabase (bucket <code>product-images</code>).
+          </p>
           {productError && <p className={styles.formError}>{productError}</p>}
         </form>
       </Modal>
+
+      {editProduct && (
+        <Modal
+          title="Editar producto"
+          open
+          onClose={() => {
+            if (!editSaving) setEditProduct(null)
+          }}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setEditProduct(null)}
+                disabled={editSaving}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={editSaving}
+                onClick={handleUpdateProduct}
+              >
+                {editSaving ? 'Guardando…' : 'Guardar cambios'}
+              </button>
+            </>
+          }
+        >
+          <form className={styles.form} onSubmit={handleUpdateProduct}>
+            <div className="field">
+              <label className="field-label" htmlFor="editProductName">Nombre *</label>
+              <input
+                id="editProductName"
+                className="input"
+                value={editProduct.name}
+                onChange={(e) => setEditProduct({ ...editProduct, name: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="editProductCategory">Categoría *</label>
+              <select
+                id="editProductCategory"
+                className="select"
+                value={normalizeCategory(editProduct.category)}
+                onChange={(e) => setEditProduct({ ...editProduct, category: e.target.value })}
+              >
+                {categoryOptions(editProduct.category).map((category) => (
+                  <option key={category} value={category}>
+                    {PRODUCT_CATEGORY_LABELS[category] ?? category}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="editProductDescription">Descripción</label>
+              <textarea
+                id="editProductDescription"
+                className="textarea"
+                rows={4}
+                value={editProduct.description}
+                onChange={(e) => setEditProduct({ ...editProduct, description: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="editProductFeatured">Destacado</label>
+              <select
+                id="editProductFeatured"
+                className="select"
+                value={editProduct.is_featured ? 'true' : 'false'}
+                onChange={(e) => setEditProduct({ ...editProduct, is_featured: e.target.value === 'true' })}
+              >
+                <option value="false">No</option>
+                <option value="true">Sí</option>
+              </select>
+            </div>
+            <p className={styles.hint}>
+              {editProduct.images.length} imagen(es) cargada(s). Se gestionan desde Supabase
+              (bucket <code>product-images</code>).
+            </p>
+            {editError && <p className={styles.formError}>{editError}</p>}
+          </form>
+        </Modal>
+      )}
 
       <Modal
         title={variantProduct ? `Nueva variante · ${variantProduct.name}` : 'Nueva variante'}
@@ -332,23 +534,34 @@ export default function Products() {
           <div className={styles.grid2}>
             <div className="field">
               <label className="field-label" htmlFor="newVariantVersion">Versión *</label>
-              <input
+              <select
                 id="newVariantVersion"
-                className="input"
+                className="select"
                 value={newVariant.version}
                 onChange={(e) => setNewVariant({ ...newVariant, version: e.target.value })}
-                placeholder="jugador/fan/retro"
-              />
+              >
+                {VARIANT_VERSIONS.map((version) => (
+                  <option key={version} value={version}>
+                    {VARIANT_VERSION_LABELS[version]}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="field">
               <label className="field-label" htmlFor="newVariantSize">Talle *</label>
               <input
                 id="newVariantSize"
                 className="input"
+                list="variantSizes"
                 value={newVariant.size}
                 onChange={(e) => setNewVariant({ ...newVariant, size: e.target.value })}
                 placeholder="M"
               />
+              <datalist id="variantSizes">
+                {VARIANT_SIZES.map((size) => (
+                  <option key={size} value={size} />
+                ))}
+              </datalist>
             </div>
             <div className="field">
               <label className="field-label" htmlFor="newVariantClub">Club</label>
@@ -365,10 +578,16 @@ export default function Products() {
               <input
                 id="newVariantLeague"
                 className="input"
+                list="variantLeagues"
                 value={newVariant.league}
                 onChange={(e) => setNewVariant({ ...newVariant, league: e.target.value })}
                 placeholder="Liga Profesional"
               />
+              <datalist id="variantLeagues">
+                {LEAGUES.map((league) => (
+                  <option key={league} value={league} />
+                ))}
+              </datalist>
             </div>
           </div>
           <div className={styles.grid2}>

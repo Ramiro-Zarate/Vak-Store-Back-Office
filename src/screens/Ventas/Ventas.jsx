@@ -52,7 +52,7 @@ export default function Ventas() {
     if (!cancelTarget) return
     setCancelling(true)
     try {
-      await cancelManualOrder(cancelTarget)
+      await cancelManualOrder(cancelTarget.id)
       await refresh()
       notifySuccess('Venta cancelada y stock restaurado.')
       setExpandedId(null)

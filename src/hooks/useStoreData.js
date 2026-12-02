@@ -1,14 +1,21 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchOrders, fetchVariants, fetchCosts } from '../lib/api'
 import { toNumber } from '../lib/format'
+
+const SYNC_INTERVAL_MS = 30000
 
 export function useStoreData() {
   const [orders, setOrders] = useState([])
   const [variants, setVariants] = useState([])
   const [costs, setCosts] = useState([])
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
+  const [lastSyncedAt, setLastSyncedAt] = useState(null)
   const [reloadKey, setReloadKey] = useState(0)
+
+  const hasDataRef = useRef(false)
+  const loadRef = useRef(null)
 
   useEffect(() => {
     let cancelled = false
@@ -25,19 +32,54 @@ export function useStoreData() {
         setVariants(variantsData)
         setCosts(costsData)
         setError('')
+        setLastSyncedAt(new Date())
+        hasDataRef.current = true
       } catch (err) {
         if (cancelled) return
-        setError(err.message ?? 'No se pudieron cargar los datos.')
+        if (!hasDataRef.current) {
+          setError(err.message ?? 'No se pudieron cargar los datos.')
+        }
       } finally {
         if (!cancelled) setLoading(false)
       }
     }
 
+    loadRef.current = load
     load()
+
     return () => {
       cancelled = true
+      loadRef.current = null
     }
   }, [reloadKey])
+
+  useEffect(() => {
+    const bump = () => setReloadKey((key) => key + 1)
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') bump()
+    }
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') bump()
+    }, SYNC_INTERVAL_MS)
+
+    window.addEventListener('focus', bump)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
+    return () => {
+      window.clearInterval(interval)
+      window.removeEventListener('focus', bump)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [])
+
+  const refresh = useCallback(async () => {
+    setRefreshing(true)
+    try {
+      await loadRef.current?.()
+    } finally {
+      setRefreshing(false)
+    }
+  }, [])
 
   const variantsById = useMemo(() => {
     const map = {}
@@ -62,10 +104,9 @@ export function useStoreData() {
     variantsById,
     costsByProduct,
     loading,
+    refreshing,
     error,
-    refresh: () => {
-      setLoading(true)
-      setReloadKey((key) => key + 1)
-    },
+    lastSyncedAt,
+    refresh,
   }
 }

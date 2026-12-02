@@ -54,6 +54,8 @@ Campos clave:
 - `migration.sql`: crea la tabla `product_costs` (`product_id` → `cost`, RLS admin) y la función `public.is_back_office_admin()` (devuelve true si el JWT es de un email admin). **Solo agrega, no toca tablas existentes.**
 - `rls_back_office.sql`: políticas RLS **aditivas** (select/insert/update para los emails admin) sobre `orders`, `order_items`, `product_variants`, `products`, `product_costs`. Habilita todas las escrituras del back office: ventas, stock, estados, **alta de productos/variantes** y costos. Correrlo en Supabase; sin esto las escrituras fallan con error de permisos. **Ya aplicado en producción.**
 - `expenses.sql`: crea la tabla `expenses` (gastos y retiros con fondo de origen) y sus políticas RLS admin (select/insert/update/delete). **Aditivo**: solo agrega, no toca ninguna tabla del ecommerce. Requiere haber corrido `migration.sql` antes.
+- `stock_functions.sql`: crea las funciones atómicas `back_office_set_variant_stock`, `back_office_create_manual_sale` y `back_office_cancel_manual_sale`. Son la única vía de escritura de stock y ventas manuales desde el back office. **Aditivo**: solo agrega funciones. Requiere `migration.sql` + `rls_back_office.sql`.
+- `normalize_catalog.sql`: normaliza datos del catálogo (categorías, clubes, ligas, nombres, descripciones, estado histórico `await_payment` y variantes huérfanas). **Solo actualiza datos, no toca el esquema.** Es idempotente.
 
 ## Reglas de negocio
 
@@ -84,16 +86,27 @@ La **reinversión total = costo + 15% de la cuenta** (el costo vuelve 100% a rei
 Dashboard (KPIs + gráfica) y Reportes cuentan **únicamente** pedidos con status en `paid/processing/shipped/delivered` (helper `isPaidOrder` en `src/lib/orders.js`). `pending`, `awaiting_payment` y `cancelled` quedan fuera de ventas/ganancia.
 
 ### Ventas manuales (pantalla Ventas)
-- Se insertan directo en `orders` + `order_items` (filas nuevas, sin tocar esquema) y **descuentan stock** de cada variante.
+- Se crean con la función atómica `back_office_create_manual_sale` (`supabase/stock_functions.sql`): valida y descuenta stock, e inserta `orders` + `order_items` en una sola transacción. Si algo falla, no queda nada a medias.
+- La cancelación usa `back_office_cancel_manual_sale`: marca la orden como `cancelled` y devuelve el stock en una transacción.
 - Se identifican por el helper `isManualOrder`: orden sin `payment_intent_id`, sin `bank_info_snapshot` y sin `payment_status` (la tienda siempre setea `payment_status` al crear, incluso en `pending`; el back office nunca lo escribe).
 - Métodos de envío: `retira_local` (costo $0), `motomensajeria`, más los registros de `shipping_methods`.
-- Al guardar: crea la orden, los items y actualiza `stock_quantity`. Puede fallar con error de permisos si no se corrió `rls_back_office.sql`.
+- Si no se corrió `stock_functions.sql`, la app muestra un error explicando que falta el script.
 
 ### Alta de productos y variantes (pantalla Productos)
-- El back office puede **crear productos y variantes** (no solo editar existentes): botón **"＋ Nuevo producto"** en la toolbar y **"＋ Variante"** por fila de producto (modales reutilizando `Modal`).
-- Son inserts directos en `products` / `product_variants` vía `createProduct` y `createVariant` (`src/lib/api.js`). Requieren las políticas de insert de `rls_back_office.sql` (ya cubiertas).
-- El alta **no pide imágenes**: la columna `products.images` se carga por Supabase/BD.
+- El back office puede **crear y editar productos** y **crear variantes**: botón **"＋ Nuevo producto"** en la toolbar, **"Editar"** y **"＋ Variante"** por fila de producto (modales reutilizando `Modal`).
+- Los inserts/updates pasan por `createProduct`, `updateProduct` y `createVariant` (`src/lib/api.js`), que normalizan nombre, categoría, club y liga.
+- La categoría es un select con los valores reales de la tienda: **`camisetas`, `shorts`, `camperas`** (`src/lib/catalog.js`). La tienda filtra por strings exactos; una categoría con otro valor (ej. `camiseta` o con un espacio al final) hace que el producto no aparezca en esa sección.
+- El alta **no pide imágenes**: se cargan desde Supabase (bucket `product-images` + columna `products.images`). La pantalla muestra cuántas imágenes tiene cada producto y permite editar nombre, categoría, descripción y destacado.
 - La variante nueva aparece al instante en Stock (para ajustar stock) y en Ventas (para venderla). El costo se asigna después en Productos (columna "Costo (ARS)").
+
+### Stock, sincronización y normalización
+- Las escrituras de stock usan RPCs atómicas (`setVariantStock` en `src/lib/api.js`), nunca un `UPDATE` con valor absoluto desde una foto vieja.
+- `back_office_set_variant_stock` recibe el stock que el usuario vio (`expected_stock`). Si la tienda vendió mientras tanto, devuelve `conflict` y no pisa el valor real; la UI avisa y refresca.
+- La venta manual descuenta stock de forma relativa (`stock = stock - qty`) y valida disponibilidad en la misma transacción.
+- `useStoreData` refresca solo cada 30 s y al volver a la pestaña; `refresh()` ya no bloquea la pantalla con un spinner.
+- La carga masiva muestra el resultado línea por línea y no se corta ante un error.
+- Categorías canónicas: `camisetas`, `shorts`, `camperas`. Versiones: `fan`, `jugador`, `retro`. Talles sugeridos: XS…3XL. Ligas canónicas en `src/lib/catalog.js`.
+- `normalize_catalog.sql` deja los datos existentes alineados con esas reglas.
 
 ### Gastos y finanzas (pantalla Finanzas)
 - Registra **movimientos** (gastos y retiros) en la tabla `expenses`: `concept`, `category` (texto libre), `fund` (`cost` | `marketing` | `profit`), `amount`, `spent_at`, `notes`.
@@ -121,9 +134,10 @@ src/
     useExpenses.js             # movimientos de gastos/retiros
     useNotice.js               # notice (success/error) reutilizable
   lib/
-    api.js                     # queries/escrituras a Supabase
+    api.js                     # queries/escrituras a Supabase (paginadas + RPCs de stock)
+    catalog.js                 # categorías/versiones/talles/ligas canónicas + normalizadores
     profit.js                  # splitProfit, buildOrdersMetrics, buildProductReport, buildFunds
-    format.js                  # formatMoney, formatDate, toNumber
+    format.js                  # formatMoney, formatDate, formatTime, toNumber
     orders.js                  # isPaidOrder, isManualOrder, shipping labels
     variant.js                 # variantLabel / variantShortLabel
   components/
@@ -141,7 +155,9 @@ Rutas: `/login` → `/` (Dashboard), `/ventas`, `/pedidos`, `/stock`, `/producto
 
 - **Sin comentarios en el código** (preferencia del usuario). Los archivos SQL sí pueden llevar comentarios explicativos.
 - **No exportar no-componentes desde archivos de componentes** (regla `react-refresh/only-export-components`). Por eso `useAuth` vive en `context/auth.js` y `AuthProvider` en `AuthContext.jsx`.
-- **Regla `react-hooks/set-state-in-effect`**: en los hooks de fetch, el patrón válido es declarar la función `load()` dentro del `useEffect` (con flag `cancelled`) y usar un `reloadKey` para refrescar desde handlers. No llamar funciones que setean estado sincrónicamente dentro del efecto.
+- **Regla `react-hooks/set-state-in-effect`**: en los hooks de fetch, declarar `load()` dentro del `useEffect` (con flag `cancelled`) y guardarla en un `loadRef`. El efecto la llama; `refresh()` llama a `loadRef.current()` para refrescar sin bloquear la pantalla. Para el polling, un `reloadKey` incrementa y vuelve a disparar el efecto. No llamar funciones que setean estado sincrónicamente dentro del efecto.
+- **Paginación**: `fetchAll` en `src/lib/api.js` pagina de a 1000 para no quedar atado al límite de PostgREST.
+- **Stock**: no volver a escribir `stock_quantity` con un valor absoluto leído de la UI. Usar siempre `setVariantStock` (RPC con `expected_stock`) o las funciones de venta/cancelación.
 - **Rutas relativas**: desde `src/screens/X/` los componentes comunes van a `../../components/common/...`.
 - **Windows / FS case-insensitive**: `context/auth.js` y `context/AuthContext.jsx` son archivos distintos; no renombrarlos de forma ambigua.
 - El `.env`, los `*.csv` de esquema y `dist/` están en `.gitignore`.
@@ -154,6 +170,8 @@ Rutas: `/login` → `/` (Dashboard), `/ventas`, `/pedidos`, `/stock`, `/producto
 4. Correr `supabase/migration.sql` en el SQL Editor (verificar/actualizar los emails admin de la función `is_back_office_admin`).
 5. Para poder escribir (ventas/stock/estados/altas): correr `supabase/rls_back_office.sql`.
 6. Para la sección Finanzas (gastos/retiros): correr `supabase/expenses.sql`.
+7. Para que stock y ventas manuales sean atómicos: correr `supabase/stock_functions.sql`. **La app nueva no funciona sin esto.**
+8. Para alinear los datos existentes (categorías, clubes, ligas, descripciones, huérfanas): correr `supabase/normalize_catalog.sql`.
 
 ## Deploy (Vercel, en producción)
 
@@ -163,3 +181,4 @@ Rutas: `/login` → `/` (Dashboard), `/ventas`, `/pedidos`, `/stock`, `/producto
 - Variables en Vercel (Settings → Environment Variables, cargadas **antes** del build): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_ADMIN_EMAILS`. Si faltan, el build compila pero la app queda en blanco en runtime.
 - Supabase Auth: la **Site URL** queda con el dominio de la tienda online (el back office no la necesita: el login es email+contraseña sin redirecciones). Opcional: agregar el dominio del back office a *Redirect URLs*.
 - Cada `git push` a `main` redeployea solo. El login solo deja entrar a los 2 emails admin.
+- **Antes de deployar cambios de stock**: correr `supabase/stock_functions.sql` en Supabase. El frontend nuevo llama a esas RPCs; si no existen, las escrituras de stock fallan con un mensaje claro.

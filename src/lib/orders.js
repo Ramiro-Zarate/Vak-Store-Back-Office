@@ -21,5 +21,5 @@ export function isManualOrder(order) {
 }
 
 export function isPaidOrder(order) {
-  return PAID_STATUSES.includes(order.status)
+  return PAID_STATUSES.includes(normalizeOrderStatus(order.status))
 }

@@ -1,18 +1,58 @@
 import { supabase } from '../supabaseClient'
+import { normalizeCategory, normalizeLeague, normalizeText } from './catalog'
+import { normalizeOrderStatus } from './orders'
 
 const ORDERS_SELECT = `
   *,
   order_items (*)
 `
 
-export async function fetchOrders() {
-  const { data, error } = await supabase
-    .from('orders')
-    .select(ORDERS_SELECT)
-    .order('created_at', { ascending: false })
+const PAGE_SIZE = 1000
+const MAX_PAGES = 100
 
-  if (error) throw error
-  return data
+async function fetchAll(buildQuery) {
+  const rows = []
+
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const from = page * PAGE_SIZE
+    const { data, error } = await buildQuery().range(from, from + PAGE_SIZE - 1)
+    if (error) throw error
+
+    const pageRows = data ?? []
+    rows.push(...pageRows)
+
+    if (pageRows.length < PAGE_SIZE) return rows
+  }
+
+  throw new Error('Hay demasiados registros para cargar de una vez. Avisá al administrador.')
+}
+
+function withRpcHint(error) {
+  const message = error?.message ?? ''
+  if (
+    error?.code === 'PGRST202' ||
+    /could not find the function|function .* does not exist/i.test(message)
+  ) {
+    return new Error(
+      'Faltan las funciones de stock en Supabase. Corré supabase/stock_functions.sql y volvé a intentar.',
+    )
+  }
+  return error
+}
+
+export async function fetchOrders() {
+  const data = await fetchAll(() =>
+    supabase
+      .from('orders')
+      .select(ORDERS_SELECT)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false }),
+  )
+
+  return data.map((order) => ({
+    ...order,
+    status: normalizeOrderStatus(order.status),
+  }))
 }
 
 export async function updateOrder(id, fields) {
@@ -28,35 +68,37 @@ export async function updateOrder(id, fields) {
 }
 
 export async function fetchProducts() {
-  const { data, error } = await supabase
-    .from('products')
-    .select('*, product_variants (*)')
-    .order('name', { ascending: true })
-
-  if (error) throw error
-  return data
+  return fetchAll(() =>
+    supabase
+      .from('products')
+      .select('*, product_variants (*)')
+      .order('name', { ascending: true })
+      .order('id', { ascending: true }),
+  )
 }
 
 export async function fetchVariants() {
-  const { data, error } = await supabase
-    .from('product_variants')
-    .select('*, products (name, category, images)')
-    .order('created_at', { ascending: false })
-
-  if (error) throw error
-  return data
+  return fetchAll(() =>
+    supabase
+      .from('product_variants')
+      .select('*, products (name, category, images)')
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false }),
+  )
 }
 
-export async function updateVariantStock(variantId, stockQuantity) {
-  const { data, error } = await supabase
-    .from('product_variants')
-    .update({ stock_quantity: stockQuantity, updated_at: new Date().toISOString() })
-    .eq('id', variantId)
-    .select()
-    .single()
+export async function setVariantStock(variantId, stockQuantity, expectedStock) {
+  const { data, error } = await supabase.rpc('back_office_set_variant_stock', {
+    p_variant_id: variantId,
+    p_stock: Math.max(0, Math.round(Number(stockQuantity) || 0)),
+    p_expected_stock:
+      expectedStock === null || expectedStock === undefined
+        ? null
+        : Math.round(Number(expectedStock) || 0),
+  })
 
-  if (error) throw error
-  return data
+  if (error) throw withRpcHint(error)
+  return data?.[0] ?? null
 }
 
 export async function updateProductActive(productId, isActive) {
@@ -71,10 +113,16 @@ export async function updateProductActive(productId, isActive) {
   return data
 }
 
-export async function createProduct({ name, category, description, is_active }) {
+export async function createProduct({ name, category, description, is_active, is_featured }) {
   const { data, error } = await supabase
     .from('products')
-    .insert({ name, category, description, is_active })
+    .insert({
+      name: normalizeText(name),
+      category: normalizeCategory(category),
+      description: normalizeText(description),
+      is_active: Boolean(is_active),
+      is_featured: Boolean(is_featured),
+    })
     .select()
     .single()
 
@@ -82,10 +130,45 @@ export async function createProduct({ name, category, description, is_active }) 
   return data
 }
 
-export async function createVariant({ product_id, version, size, club, league, price, stock_quantity }) {
+export async function updateProduct(productId, fields) {
+  const payload = { updated_at: new Date().toISOString() }
+
+  if (fields.name !== undefined) payload.name = normalizeText(fields.name)
+  if (fields.category !== undefined) payload.category = normalizeCategory(fields.category)
+  if (fields.description !== undefined) payload.description = normalizeText(fields.description)
+  if (fields.is_featured !== undefined) payload.is_featured = Boolean(fields.is_featured)
+
+  const { data, error } = await supabase
+    .from('products')
+    .update(payload)
+    .eq('id', productId)
+    .select()
+    .single()
+
+  if (error) throw error
+  return data
+}
+
+export async function createVariant({
+  product_id,
+  version,
+  size,
+  club,
+  league,
+  price,
+  stock_quantity,
+}) {
   const { data, error } = await supabase
     .from('product_variants')
-    .insert({ product_id, version, size, club, league, price, stock_quantity })
+    .insert({
+      product_id,
+      version: normalizeText(version),
+      size: normalizeText(size),
+      club: normalizeText(club),
+      league: normalizeLeague(league),
+      price: Number(price) || 0,
+      stock_quantity: Math.max(0, Math.round(Number(stock_quantity) || 0)),
+    })
     .select()
     .single()
 
@@ -94,10 +177,7 @@ export async function createVariant({ product_id, version, size, club, league, p
 }
 
 export async function fetchCosts() {
-  const { data, error } = await supabase.from('product_costs').select('*')
-
-  if (error) throw error
-  return data ?? []
+  return fetchAll(() => supabase.from('product_costs').select('*'))
 }
 
 export async function upsertCost(productId, cost) {
@@ -112,14 +192,14 @@ export async function upsertCost(productId, cost) {
 }
 
 export async function fetchExpenses() {
-  const { data, error } = await supabase
-    .from('expenses')
-    .select('*')
-    .order('spent_at', { ascending: false })
-    .order('created_at', { ascending: false })
-
-  if (error) throw error
-  return data ?? []
+  return fetchAll(() =>
+    supabase
+      .from('expenses')
+      .select('*')
+      .order('spent_at', { ascending: false })
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false }),
+  )
 }
 
 export async function createExpense(fields) {
@@ -161,70 +241,26 @@ export async function fetchShippingMethods() {
   return data ?? []
 }
 
-export async function cancelManualOrder(order) {
-  const { data: current, error: readError } = await supabase
-    .from('orders')
-    .select('status, order_items (product_variant_id, quantity)')
-    .eq('id', order.id)
-    .single()
+export async function cancelManualOrder(orderId) {
+  const { error } = await supabase.rpc('back_office_cancel_manual_sale', {
+    p_order_id: orderId,
+  })
 
-  if (readError) throw readError
-  if (current.status === 'cancelled') return current
-
-  const { error: orderError } = await supabase
-    .from('orders')
-    .update({ status: 'cancelled', updated_at: new Date().toISOString() })
-    .eq('id', order.id)
-
-  if (orderError) throw orderError
-
-  for (const item of current.order_items ?? []) {
-    const { data: variant, error: variantError } = await supabase
-      .from('product_variants')
-      .select('stock_quantity')
-      .eq('id', item.product_variant_id)
-      .single()
-
-    if (variantError) throw variantError
-
-    const nextStock = Number(variant?.stock_quantity ?? 0) + Number(item.quantity ?? 0)
-    const { error: stockError } = await supabase
-      .from('product_variants')
-      .update({ stock_quantity: nextStock, updated_at: new Date().toISOString() })
-      .eq('id', item.product_variant_id)
-
-    if (stockError) throw stockError
-  }
+  if (error) throw withRpcHint(error)
 }
 
 export async function createManualOrder({ order, items }) {
-  const { data: createdOrder, error: orderError } = await supabase
-    .from('orders')
-    .insert(order)
-    .select()
-    .single()
-
-  if (orderError) throw orderError
-
-  const rows = items.map((item) => ({
-    order_id: createdOrder.id,
+  const payload = items.map((item) => ({
     product_variant_id: item.product_variant_id,
-    quantity: item.quantity,
-    unit_price: item.unit_price,
+    quantity: Math.max(1, Math.round(Number(item.quantity) || 0)),
+    unit_price: Number(item.unit_price) || 0,
   }))
 
-  const { error: itemsError } = await supabase.from('order_items').insert(rows)
-  if (itemsError) throw itemsError
+  const { data, error } = await supabase.rpc('back_office_create_manual_sale', {
+    p_order: order,
+    p_items: payload,
+  })
 
-  for (const item of items) {
-    const nextStock = Math.max(0, item.currentStock - item.quantity)
-    const { error: stockError } = await supabase
-      .from('product_variants')
-      .update({ stock_quantity: nextStock, updated_at: new Date().toISOString() })
-      .eq('id', item.product_variant_id)
-
-    if (stockError) throw stockError
-  }
-
-  return createdOrder
+  if (error) throw withRpcHint(error)
+  return data
 }

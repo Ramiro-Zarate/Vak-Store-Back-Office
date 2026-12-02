@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react'
 import { useStoreData } from '../../hooks/useStoreData'
 import { useNotice } from '../../hooks/useNotice'
-import { updateVariantStock } from '../../lib/api'
-import { formatMoney, toNumber } from '../../lib/format'
+import { setVariantStock } from '../../lib/api'
+import { formatMoney, formatTime, toNumber } from '../../lib/format'
 import { variantLabel } from '../../lib/variant'
 import Card from '../../components/common/Card/Card'
 import Table from '../../components/common/Table/Table'
@@ -13,7 +13,8 @@ import Spinner from '../../components/common/Spinner/Spinner'
 import styles from './Stock.module.css'
 
 export default function Stock() {
-  const { variants, costsByProduct, loading, error, refresh } = useStoreData()
+  const { variants, costsByProduct, loading, refreshing, error, lastSyncedAt, refresh } =
+    useStoreData()
   const { notice, notifySuccess, notifyError, clear } = useNotice()
   const [search, setSearch] = useState('')
   const [edits, setEdits] = useState({})
@@ -21,6 +22,7 @@ export default function Stock() {
 
   const [bulkOpen, setBulkOpen] = useState(false)
   const [bulkText, setBulkText] = useState('')
+  const [bulkResults, setBulkResults] = useState([])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -41,13 +43,22 @@ export default function Stock() {
   async function handleSave(variant) {
     const raw = edits[variant.id] ?? variant.stock_quantity
     const qty = Math.max(0, Math.round(toNumber(raw)))
+    const expected = Math.round(toNumber(variant.stock_quantity))
     setSavingId(variant.id)
     clear()
     try {
-      await updateVariantStock(variant.id, qty)
+      const result = await setVariantStock(variant.id, qty, expected)
       setEdits((prev) => ({ ...prev, [variant.id]: undefined }))
       await refresh()
-      notifySuccess(`Stock de "${variantLabel(variant)}" actualizado a ${qty}.`)
+      if (result?.conflict) {
+        notifyError(
+          `La web actualizó el stock a ${result.current_stock}. Revisá la cantidad y volvé a guardar.`,
+        )
+        return
+      }
+      notifySuccess(
+        `Stock de "${variantLabel(variant)}" actualizado a ${result?.new_stock ?? qty}.`,
+      )
     } catch (err) {
       notifyError(err.message ?? 'Error al guardar.')
     } finally {
@@ -84,17 +95,34 @@ export default function Stock() {
       } else if (matches.length > 1) {
         results.push({ ok: false, line, msg: `${matches.length} coincidencias ambiguas` })
       } else {
-        await updateVariantStock(matches[0].id, qty)
-        updated += 1
-        results.push({ ok: true, line, msg: `ok → ${qty}` })
+        try {
+          const variant = matches[0]
+          const result = await setVariantStock(
+            variant.id,
+            qty,
+            Math.round(toNumber(variant.stock_quantity)),
+          )
+          if (result?.conflict) {
+            results.push({
+              ok: false,
+              line,
+              msg: `la web cambió el stock a ${result.current_stock}`,
+            })
+          } else {
+            updated += 1
+            results.push({ ok: true, line, msg: `ok → ${qty}` })
+          }
+        } catch (err) {
+          results.push({ ok: false, line, msg: err.message ?? 'error al guardar' })
+        }
       }
     }
 
     await refresh()
-    setBulkOpen(false)
-    setBulkText('')
-    const summary = `${updated} actualizados de ${lines.length}. ${results.filter((r) => !r.ok).length} con error.`
-    if (updated > 0) notifySuccess(summary)
+    setBulkResults(results)
+    const failed = results.filter((result) => !result.ok).length
+    const summary = `${updated} actualizados de ${lines.length}. ${failed} con error.`
+    if (failed === 0) notifySuccess(summary)
     else notifyError(summary)
   }
 
@@ -106,7 +134,15 @@ export default function Stock() {
 
   return (
     <div className={styles.page}>
-      <PageHeader title="Stock" />
+      <PageHeader
+        title="Stock"
+        subtitle={lastSyncedAt ? `Sincronizado ${formatTime(lastSyncedAt)}` : 'Sincronizando…'}
+        actions={
+          <button type="button" className="btn btn-ghost" onClick={refresh} disabled={refreshing}>
+            {refreshing ? 'Actualizando…' : 'Actualizar'}
+          </button>
+        }
+      />
 
       <Card>
         <div className={styles.toolbar}>
@@ -142,6 +178,18 @@ export default function Stock() {
               Aplicar carga
             </button>
           </div>
+          {bulkResults.length > 0 && (
+            <ul className={styles.bulkResults}>
+              {bulkResults.map((result, index) => (
+                <li
+                  key={`${result.line}-${index}`}
+                  className={result.ok ? styles.bulkOk : styles.bulkError}
+                >
+                  <strong>{result.ok ? '✓' : '✕'}</strong> {result.line} — {result.msg}
+                </li>
+              ))}
+            </ul>
+          )}
         </Card>
       )}
 

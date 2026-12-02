@@ -45,6 +45,10 @@ export default function NewSaleForm({ variants, shippingMethods, onClose, onCrea
   }, [variants, variantQuery])
 
   function addItem(variant) {
+    if (toNumber(variant.stock_quantity) <= 0) {
+      setVariantQuery('')
+      return
+    }
     if (items.some((item) => item.product_variant_id === variant.id)) {
       setVariantQuery('')
       return
@@ -96,6 +100,16 @@ export default function NewSaleForm({ variants, shippingMethods, onClose, onCrea
       ...item,
       unit_price: round2(toNumber(item.unit_price) * (1 - discountValue / 100)),
     }))
+
+    const withoutStock = itemsToSave.find(
+      (item) => toNumber(item.quantity) > toNumber(item.currentStock),
+    )
+    if (withoutStock) {
+      setError(
+        `No hay stock suficiente de "${withoutStock.label}". Actualizá el stock y volvé a intentar.`,
+      )
+      return
+    }
 
     const order = {
       status: orderStatus,
@@ -167,10 +181,14 @@ export default function NewSaleForm({ variants, shippingMethods, onClose, onCrea
                   type="button"
                   className={styles.resultRow}
                   onClick={() => addItem(variant)}
+                  disabled={toNumber(variant.stock_quantity) <= 0}
                 >
                   <span>{variantLabel(variant)}</span>
                   <span className={styles.resultMeta}>
-                    {formatMoney(variant.price)} · stock {toNumber(variant.stock_quantity)}
+                    {formatMoney(variant.price)} ·{' '}
+                    {toNumber(variant.stock_quantity) > 0
+                      ? `stock ${toNumber(variant.stock_quantity)}`
+                      : 'sin stock'}
                   </span>
                 </button>
               ))}

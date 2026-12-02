@@ -38,7 +38,7 @@ export default function Orders() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return (orders ?? []).filter((order) => {
-      if (statusFilter && order.status !== statusFilter) return false
+      if (statusFilter && normalizeOrderStatus(order.status) !== statusFilter) return false
       if (q) {
         const haystack = [
           order.id,

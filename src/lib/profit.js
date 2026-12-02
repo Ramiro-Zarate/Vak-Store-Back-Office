@@ -30,9 +30,9 @@ export function orderRevenueFactor(order) {
     (acc, item) => acc + toNumber(item.unit_price) * toNumber(item.quantity),
     0,
   )
-  if (itemsSubtotal <= 0) return 1
+  if (itemsSubtotal <= 0) return 0
   const total = toNumber(order.total_amount)
-  if (total <= 0) return 1
+  if (total <= 0) return 0
   const productRevenue = total - toNumber(order.shipping_cost)
   return productRevenue > 0 ? productRevenue / itemsSubtotal : 0
 }
@@ -42,13 +42,12 @@ function accumulateOrder(order, variantsById, costsByProduct, opts, totals) {
 
   for (const item of order.order_items ?? []) {
     const variant = variantsById[item.product_variant_id]
-    if (!variant) continue
-
-    const cost = toNumber(costsByProduct[variant.product_id])
+    const cost = variant ? toNumber(costsByProduct[variant.product_id]) : 0
     const qty = toNumber(item.quantity)
     const split = splitProfit(toNumber(item.unit_price) * qty * factor, cost * qty, opts)
 
-    if (cost <= 0) totals.missingCost += qty
+    if (variant && cost <= 0) totals.missingCost += qty
+    if (!variant) totals.missingVariant += qty
 
     totals.venta += split.venta
     totals.costo += split.costo
@@ -83,13 +82,11 @@ export function buildProductReport(orders, variantsById, costsByProduct, opts = 
 
     for (const item of order.order_items ?? []) {
       const variant = variantsById[item.product_variant_id]
-      if (!variant) continue
-
-      const key = variant.product_id
+      const key = variant?.product_id ?? '__unknown__'
       const entry = report.get(key) ?? {
         product_id: key,
-        product_name: variant.products?.name ?? 'Sin nombre',
-        category: variant.products?.category ?? '—',
+        product_name: variant?.products?.name ?? 'Variante sin producto',
+        category: variant?.products?.category ?? '—',
         qty: 0,
         venta: 0,
         costo: 0,
@@ -98,14 +95,16 @@ export function buildProductReport(orders, variantsById, costsByProduct, opts = 
         marketing: 0,
         reinversion: 0,
         missingCost: 0,
+        missingVariant: 0,
       }
 
       const qty = toNumber(item.quantity)
       const unitPrice = toNumber(item.unit_price)
-      const cost = toNumber(costsByProduct[variant.product_id])
+      const cost = variant ? toNumber(costsByProduct[variant.product_id]) : 0
       const split = splitProfit(unitPrice * qty * factor, cost * qty, opts)
 
-      if (cost <= 0) entry.missingCost += qty
+      if (variant && cost <= 0) entry.missingCost += qty
+      if (!variant) entry.missingVariant += qty
 
       entry.qty += qty
       entry.venta += split.venta
@@ -133,6 +132,7 @@ export function emptyTotals() {
     fee: 0,
     qty: 0,
     missingCost: 0,
+    missingVariant: 0,
   }
 }
 

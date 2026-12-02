@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchExpenses } from '../lib/api'
 
 export function useExpenses() {
   const [expenses, setExpenses] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [reloadKey, setReloadKey] = useState(0)
+
+  const hasDataRef = useRef(false)
+  const loadRef = useRef(null)
 
   useEffect(() => {
     let cancelled = false
@@ -16,27 +18,34 @@ export function useExpenses() {
         if (cancelled) return
         setExpenses(data)
         setError('')
+        hasDataRef.current = true
       } catch (err) {
         if (cancelled) return
-        setError(err.message ?? 'No se pudieron cargar los gastos.')
+        if (!hasDataRef.current) {
+          setError(err.message ?? 'No se pudieron cargar los gastos.')
+        }
       } finally {
         if (!cancelled) setLoading(false)
       }
     }
 
+    loadRef.current = load
     load()
+
     return () => {
       cancelled = true
+      loadRef.current = null
     }
-  }, [reloadKey])
+  }, [])
+
+  const refresh = useCallback(async () => {
+    await loadRef.current?.()
+  }, [])
 
   return {
     expenses,
     loading,
     error,
-    refresh: () => {
-      setLoading(true)
-      setReloadKey((key) => key + 1)
-    },
+    refresh,
   }
 }
