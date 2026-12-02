@@ -33,6 +33,9 @@ begin
     raise exception 'No autorizado';
   end if;
 
+  perform set_config('app.stock_reason', 'manual', true);
+  perform set_config('app.stock_order_id', '', true);
+
   if p_stock is null or p_stock < 0 then
     raise exception 'El stock no puede ser negativo';
   end if;
@@ -105,39 +108,6 @@ begin
     raise exception 'La venta no tiene items';
   end if;
 
-  for v_item in select value from jsonb_array_elements(p_items)
-  loop
-    v_variant_id := nullif(v_item->>'product_variant_id', '')::uuid;
-    v_quantity := coalesce(nullif(v_item->>'quantity', '')::integer, 0);
-
-    if v_variant_id is null then
-      raise exception 'Variante inválida';
-    end if;
-
-    if v_quantity <= 0 then
-      raise exception 'Cantidad inválida';
-    end if;
-
-    update public.product_variants
-    set stock_quantity = stock_quantity - v_quantity,
-        updated_at = now()
-    where id = v_variant_id
-      and stock_quantity >= v_quantity;
-
-    get diagnostics v_updated = row_count;
-
-    if v_updated = 0 then
-      select
-        coalesce(p.name, 'Producto') || ' · ' || coalesce(v.version, '') || ' · ' || coalesce(v.size, '')
-      into v_label
-      from public.product_variants v
-      left join public.products p on p.id = v.product_id
-      where v.id = v_variant_id;
-
-      raise exception 'Stock insuficiente para "%"', coalesce(v_label, v_variant_id::text);
-    end if;
-  end loop;
-
   insert into public.orders (
     status,
     payment_method,
@@ -171,6 +141,42 @@ begin
     now()
   )
   returning id into v_order_id;
+
+  perform set_config('app.stock_reason', 'sale', true);
+  perform set_config('app.stock_order_id', v_order_id::text, true);
+
+  for v_item in select value from jsonb_array_elements(p_items)
+  loop
+    v_variant_id := nullif(v_item->>'product_variant_id', '')::uuid;
+    v_quantity := coalesce(nullif(v_item->>'quantity', '')::integer, 0);
+
+    if v_variant_id is null then
+      raise exception 'Variante inválida';
+    end if;
+
+    if v_quantity <= 0 then
+      raise exception 'Cantidad inválida';
+    end if;
+
+    update public.product_variants
+    set stock_quantity = stock_quantity - v_quantity,
+        updated_at = now()
+    where id = v_variant_id
+      and stock_quantity >= v_quantity;
+
+    get diagnostics v_updated = row_count;
+
+    if v_updated = 0 then
+      select
+        coalesce(p.name, 'Producto') || ' · ' || coalesce(v.version, '') || ' · ' || coalesce(v.size, '')
+      into v_label
+      from public.product_variants v
+      left join public.products p on p.id = v.product_id
+      where v.id = v_variant_id;
+
+      raise exception 'Stock insuficiente para "%"', coalesce(v_label, v_variant_id::text);
+    end if;
+  end loop;
 
   insert into public.order_items (order_id, product_variant_id, quantity, unit_price)
   select
@@ -230,6 +236,9 @@ begin
   set status = 'cancelled',
       updated_at = now()
   where id = p_order_id;
+
+  perform set_config('app.stock_reason', 'cancel', true);
+  perform set_config('app.stock_order_id', p_order_id::text, true);
 
   update public.product_variants v
   set stock_quantity = coalesce(v.stock_quantity, 0) + r.quantity,

@@ -8,6 +8,7 @@ import {
   createProduct,
   updateProduct,
   createVariant,
+  updateVariant,
 } from '../../lib/api'
 import { formatMoney, toNumber } from '../../lib/format'
 import {
@@ -49,6 +50,12 @@ const emptyVariant = {
   stock_quantity: 0,
 }
 
+function variantCombo(variant) {
+  return [variant.version, variant.size, variant.club, variant.league]
+    .map((value) => normalizeText(value).toLowerCase())
+    .join('|')
+}
+
 export default function Products() {
   const { costsByProduct, refresh: refreshStore } = useStoreData()
   const { products, loading, error, refresh: refreshProducts } = useProducts()
@@ -67,8 +74,10 @@ export default function Products() {
   const [editSaving, setEditSaving] = useState(false)
   const [editError, setEditError] = useState('')
 
-  const [variantProduct, setVariantProduct] = useState(null)
-  const [newVariant, setNewVariant] = useState(emptyVariant)
+  const [variantsProductId, setVariantsProductId] = useState(null)
+  const [variantMode, setVariantMode] = useState('list')
+  const [variantEditing, setVariantEditing] = useState(null)
+  const [variantForm, setVariantForm] = useState(emptyVariant)
   const [variantSaving, setVariantSaving] = useState(false)
   const [variantError, setVariantError] = useState('')
 
@@ -76,6 +85,11 @@ export default function Products() {
     const q = search.trim().toLowerCase()
     return (products ?? []).filter((p) => (p.name ?? '').toLowerCase().includes(q))
   }, [products, search])
+
+  const activeProduct = useMemo(
+    () => (products ?? []).find((product) => product.id === variantsProductId) ?? null,
+    [products, variantsProductId],
+  )
 
   async function handleSaveCost(product) {
     const raw = costDrafts[product.id]
@@ -186,19 +200,55 @@ export default function Products() {
     }
   }
 
-  function openNewVariant(product) {
-    setNewVariant(emptyVariant)
+  function openVariants(product) {
+    setVariantsProductId(product.id)
+    setVariantMode('list')
+    setVariantEditing(null)
+    setVariantForm(emptyVariant)
     setVariantError('')
-    setVariantProduct(product)
   }
 
-  async function handleCreateVariant(e) {
+  function closeVariants() {
+    setVariantsProductId(null)
+    setVariantMode('list')
+    setVariantEditing(null)
+    setVariantError('')
+  }
+
+  function startCreateVariant() {
+    setVariantMode('create')
+    setVariantEditing(null)
+    setVariantForm(emptyVariant)
+    setVariantError('')
+  }
+
+  function startEditVariant(variant) {
+    setVariantMode('edit')
+    setVariantEditing(variant)
+    setVariantForm({
+      version: variant.version ?? '',
+      size: variant.size ?? '',
+      club: variant.club ?? '',
+      league: variant.league ?? '',
+      price: variant.price ?? '',
+      stock_quantity: variant.stock_quantity ?? 0,
+    })
+    setVariantError('')
+  }
+
+  function backToVariants() {
+    setVariantMode('list')
+    setVariantEditing(null)
+    setVariantError('')
+  }
+
+  async function handleSaveVariant(e) {
     e.preventDefault()
-    const version = normalizeText(newVariant.version)
-    const size = normalizeText(newVariant.size)
-    const club = normalizeText(newVariant.club)
-    const league = normalizeLeague(newVariant.league)
-    const price = toNumber(newVariant.price)
+    const version = normalizeText(variantForm.version)
+    const size = normalizeText(variantForm.size)
+    const club = normalizeText(variantForm.club)
+    const league = normalizeLeague(variantForm.league)
+    const price = toNumber(variantForm.price)
     if (!VARIANT_VERSIONS.includes(version)) {
       setVariantError('Elegí una versión válida.')
       return
@@ -211,23 +261,41 @@ export default function Products() {
       setVariantError('El precio debe ser mayor a 0.')
       return
     }
+
+    const combo = variantCombo({ version, size, club, league })
+    const duplicate = (activeProduct?.product_variants ?? []).some(
+      (variant) =>
+        (!variantEditing || variant.id !== variantEditing.id) &&
+        variantCombo(variant) === combo,
+    )
+    if (duplicate) {
+      setVariantError('Ya existe una variante con esa versión, talle, club y liga.')
+      return
+    }
+
     setVariantSaving(true)
     setVariantError('')
     try {
-      await createVariant({
-        product_id: variantProduct.id,
-        version,
-        size,
-        club,
-        league,
-        price,
-        stock_quantity: Math.max(0, Math.round(toNumber(newVariant.stock_quantity))),
-      })
+      if (variantEditing) {
+        await updateVariant(variantEditing.id, { version, size, club, league, price })
+        notifySuccess(`Variante "${version} · ${size}" actualizada.`)
+      } else {
+        await createVariant({
+          product_id: variantsProductId,
+          version,
+          size,
+          club,
+          league,
+          price,
+          stock_quantity: Math.max(0, Math.round(toNumber(variantForm.stock_quantity))),
+        })
+        notifySuccess(`Variante "${version} · ${size}" creada.`)
+      }
       await Promise.all([refreshStore(), refreshProducts()])
-      setVariantProduct(null)
-      notifySuccess(`Variante "${version} · ${size}" creada en "${variantProduct.name}".`)
+      setVariantMode('list')
+      setVariantEditing(null)
     } catch (err) {
-      setVariantError(err.message ?? 'Error al crear la variante.')
+      setVariantError(err.message ?? 'Error al guardar la variante.')
     } finally {
       setVariantSaving(false)
     }
@@ -315,8 +383,8 @@ export default function Products() {
                 </td>
                 <td className={styles.actionCell}>
                   <div className={styles.buttonActions}>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => openNewVariant(product)}>
-                      ＋ Variante
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => openVariants(product)}>
+                      Variantes
                     </button>
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => openEditProduct(product)}>
                       Editar
@@ -511,112 +579,182 @@ export default function Products() {
       )}
 
       <Modal
-        title={variantProduct ? `Nueva variante · ${variantProduct.name}` : 'Nueva variante'}
-        open={variantProduct !== null}
-        onClose={() => setVariantProduct(null)}
+        title={
+          variantMode === 'list'
+            ? `Variantes · ${activeProduct?.name ?? ''}`
+            : variantMode === 'edit'
+              ? `Editar variante · ${activeProduct?.name ?? ''}`
+              : `Nueva variante · ${activeProduct?.name ?? ''}`
+        }
+        open={variantsProductId !== null}
+        onClose={closeVariants}
         footer={
-          <>
-            <button type="button" className="btn btn-ghost" onClick={() => setVariantProduct(null)}>
-              Cancelar
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={variantSaving}
-              onClick={handleCreateVariant}
-            >
-              {variantSaving ? 'Creando…' : 'Crear variante'}
-            </button>
-          </>
+          variantMode === 'list' ? (
+            <>
+              <button type="button" className="btn btn-ghost" onClick={closeVariants}>
+                Cerrar
+              </button>
+              <button type="button" className="btn btn-primary" onClick={startCreateVariant}>
+                ＋ Nueva variante
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={backToVariants}
+                disabled={variantSaving}
+              >
+                Volver
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={variantSaving}
+                onClick={handleSaveVariant}
+              >
+                {variantSaving
+                  ? 'Guardando…'
+                  : variantMode === 'edit'
+                    ? 'Guardar cambios'
+                    : 'Crear variante'}
+              </button>
+            </>
+          )
         }
       >
-        <form className={styles.form} onSubmit={handleCreateVariant}>
-          <div className={styles.grid2}>
-            <div className="field">
-              <label className="field-label" htmlFor="newVariantVersion">Versión *</label>
-              <select
-                id="newVariantVersion"
-                className="select"
-                value={newVariant.version}
-                onChange={(e) => setNewVariant({ ...newVariant, version: e.target.value })}
-              >
-                {VARIANT_VERSIONS.map((version) => (
-                  <option key={version} value={version}>
-                    {VARIANT_VERSION_LABELS[version]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
-              <label className="field-label" htmlFor="newVariantSize">Talle *</label>
-              <input
-                id="newVariantSize"
-                className="input"
-                list="variantSizes"
-                value={newVariant.size}
-                onChange={(e) => setNewVariant({ ...newVariant, size: e.target.value })}
-                placeholder="M"
-              />
-              <datalist id="variantSizes">
-                {VARIANT_SIZES.map((size) => (
-                  <option key={size} value={size} />
-                ))}
-              </datalist>
-            </div>
-            <div className="field">
-              <label className="field-label" htmlFor="newVariantClub">Club</label>
-              <input
-                id="newVariantClub"
-                className="input"
-                value={newVariant.club}
-                onChange={(e) => setNewVariant({ ...newVariant, club: e.target.value })}
-                placeholder="River"
-              />
-            </div>
-            <div className="field">
-              <label className="field-label" htmlFor="newVariantLeague">Liga</label>
-              <input
-                id="newVariantLeague"
-                className="input"
-                list="variantLeagues"
-                value={newVariant.league}
-                onChange={(e) => setNewVariant({ ...newVariant, league: e.target.value })}
-                placeholder="Liga Profesional"
-              />
-              <datalist id="variantLeagues">
-                {LEAGUES.map((league) => (
-                  <option key={league} value={league} />
-                ))}
-              </datalist>
-            </div>
+        {variantMode === 'list' ? (
+          <div className={styles.variantList}>
+            {(activeProduct?.product_variants ?? []).length === 0 && (
+              <p className={styles.empty}>Todavía no hay variantes. Creá la primera.</p>
+            )}
+            {(activeProduct?.product_variants ?? []).map((variant) => {
+              const stock = toNumber(variant.stock_quantity)
+              return (
+                <div key={variant.id} className={styles.variantRow}>
+                  <div className={styles.variantRowMain}>
+                    <strong>
+                      {VARIANT_VERSION_LABELS[variant.version] ?? variant.version} · {variant.size}
+                    </strong>
+                    <div className={styles.sub}>
+                      {[variant.club, variant.league].filter(Boolean).join(' · ') || 'Sin club/liga'}
+                    </div>
+                  </div>
+                  <div className={styles.variantRowMeta}>
+                    <span>{formatMoney(variant.price)}</span>
+                    <Badge tone={stock === 0 ? 'red' : stock < 5 ? 'amber' : 'green'}>{stock}</Badge>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => startEditVariant(variant)}
+                    >
+                      Editar
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
           </div>
-          <div className={styles.grid2}>
-            <div className="field">
-              <label className="field-label" htmlFor="newVariantPrice">Precio (ARS) *</label>
-              <input
-                id="newVariantPrice"
-                className="input"
-                type="number"
-                min="0"
-                value={newVariant.price}
-                onChange={(e) => setNewVariant({ ...newVariant, price: e.target.value })}
-                placeholder="45000"
-              />
+        ) : (
+          <form className={styles.form} onSubmit={handleSaveVariant}>
+            <div className={styles.grid2}>
+              <div className="field">
+                <label className="field-label" htmlFor="variantVersion">Versión *</label>
+                <select
+                  id="variantVersion"
+                  className="select"
+                  value={variantForm.version}
+                  onChange={(e) => setVariantForm({ ...variantForm, version: e.target.value })}
+                >
+                  {VARIANT_VERSIONS.map((version) => (
+                    <option key={version} value={version}>
+                      {VARIANT_VERSION_LABELS[version]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="variantSize">Talle *</label>
+                <input
+                  id="variantSize"
+                  className="input"
+                  list="variantSizes"
+                  value={variantForm.size}
+                  onChange={(e) => setVariantForm({ ...variantForm, size: e.target.value })}
+                  placeholder="M"
+                />
+                <datalist id="variantSizes">
+                  {VARIANT_SIZES.map((size) => (
+                    <option key={size} value={size} />
+                  ))}
+                </datalist>
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="variantClub">Club</label>
+                <input
+                  id="variantClub"
+                  className="input"
+                  value={variantForm.club}
+                  onChange={(e) => setVariantForm({ ...variantForm, club: e.target.value })}
+                  placeholder="River"
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="variantLeague">Liga</label>
+                <input
+                  id="variantLeague"
+                  className="input"
+                  list="variantLeagues"
+                  value={variantForm.league}
+                  onChange={(e) => setVariantForm({ ...variantForm, league: e.target.value })}
+                  placeholder="Liga Profesional"
+                />
+                <datalist id="variantLeagues">
+                  {LEAGUES.map((league) => (
+                    <option key={league} value={league} />
+                  ))}
+                </datalist>
+              </div>
             </div>
-            <div className="field">
-              <label className="field-label" htmlFor="newVariantStock">Stock inicial</label>
-              <input
-                id="newVariantStock"
-                className="input"
-                type="number"
-                min="0"
-                value={newVariant.stock_quantity}
-                onChange={(e) => setNewVariant({ ...newVariant, stock_quantity: e.target.value })}
-              />
+            <div className={styles.grid2}>
+              <div className="field">
+                <label className="field-label" htmlFor="variantPrice">Precio (ARS) *</label>
+                <input
+                  id="variantPrice"
+                  className="input"
+                  type="number"
+                  min="0"
+                  value={variantForm.price}
+                  onChange={(e) => setVariantForm({ ...variantForm, price: e.target.value })}
+                  placeholder="45000"
+                />
+              </div>
+              {variantMode === 'create' && (
+                <div className="field">
+                  <label className="field-label" htmlFor="variantStock">Stock inicial</label>
+                  <input
+                    id="variantStock"
+                    className="input"
+                    type="number"
+                    min="0"
+                    value={variantForm.stock_quantity}
+                    onChange={(e) =>
+                      setVariantForm({ ...variantForm, stock_quantity: e.target.value })
+                    }
+                  />
+                </div>
+              )}
             </div>
-          </div>
-          {variantError && <p className={styles.formError}>{variantError}</p>}
-        </form>
+            {variantMode === 'edit' && (
+              <p className={styles.hint}>
+                Stock actual: {toNumber(variantEditing?.stock_quantity)}. Se ajusta desde Stock para
+                no pisar ventas de la web.
+              </p>
+            )}
+            {variantError && <p className={styles.formError}>{variantError}</p>}
+          </form>
+        )}
       </Modal>
     </div>
   )

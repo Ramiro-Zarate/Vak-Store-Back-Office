@@ -40,6 +40,13 @@ function withRpcHint(error) {
   return error
 }
 
+function withVariantHint(error) {
+  if (error?.code === '23505') {
+    return new Error('Ya existe una variante con esa versión, talle, club y liga.')
+  }
+  return error
+}
+
 export async function fetchOrders() {
   const data = await fetchAll(() =>
     supabase
@@ -172,8 +179,49 @@ export async function createVariant({
     .select()
     .single()
 
-  if (error) throw error
+  if (error) throw withVariantHint(error)
   return data
+}
+
+export async function updateVariant(variantId, fields) {
+  const payload = { updated_at: new Date().toISOString() }
+
+  if (fields.version !== undefined) payload.version = normalizeText(fields.version)
+  if (fields.size !== undefined) payload.size = normalizeText(fields.size)
+  if (fields.club !== undefined) payload.club = normalizeText(fields.club)
+  if (fields.league !== undefined) payload.league = normalizeLeague(fields.league)
+  if (fields.price !== undefined) payload.price = Number(fields.price) || 0
+
+  const { data, error } = await supabase
+    .from('product_variants')
+    .update(payload)
+    .eq('id', variantId)
+    .select()
+    .single()
+
+  if (error) throw withVariantHint(error)
+  return data
+}
+
+export async function fetchStockMovements({ variantId, limit = 100 } = {}) {
+  let query = supabase
+    .from('stock_movements')
+    .select('*, product_variants (version, size, club, league, products (name))')
+    .order('created_at', { ascending: false })
+    .limit(limit)
+
+  if (variantId) query = query.eq('variant_id', variantId)
+
+  const { data, error } = await query
+
+  if (error) {
+    if (error.code === 'PGRST205') {
+      throw new Error('Falta correr supabase/stock_audit.sql en Supabase.')
+    }
+    throw error
+  }
+
+  return data ?? []
 }
 
 export async function fetchCosts() {

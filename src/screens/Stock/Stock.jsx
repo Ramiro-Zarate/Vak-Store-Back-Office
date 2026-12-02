@@ -1,22 +1,40 @@
 import { useMemo, useState } from 'react'
 import { useStoreData } from '../../hooks/useStoreData'
 import { useNotice } from '../../hooks/useNotice'
-import { setVariantStock } from '../../lib/api'
-import { formatMoney, formatTime, toNumber } from '../../lib/format'
+import { fetchStockMovements, setVariantStock } from '../../lib/api'
+import { formatDate, formatMoney, formatTime, toNumber } from '../../lib/format'
 import { variantLabel } from '../../lib/variant'
 import Card from '../../components/common/Card/Card'
 import Table from '../../components/common/Table/Table'
 import Badge from '../../components/common/Badge/Badge'
+import Modal from '../../components/common/Modal/Modal'
 import Notice from '../../components/common/Notice/Notice'
 import PageHeader from '../../components/common/PageHeader/PageHeader'
 import Spinner from '../../components/common/Spinner/Spinner'
 import styles from './Stock.module.css'
+
+const REASON_LABELS = {
+  manual: 'Ajuste manual',
+  sale: 'Venta manual',
+  cancel: 'Cancelación',
+  create: 'Alta de variante',
+  web: 'Venta web',
+  unknown: 'Sin dato',
+}
+
+const FILTERS = [
+  { value: 'all', label: 'Todas' },
+  { value: 'out', label: 'Sin stock' },
+  { value: 'low', label: 'Bajo stock' },
+  { value: 'noCost', label: 'Sin costo' },
+]
 
 export default function Stock() {
   const { variants, costsByProduct, loading, refreshing, error, lastSyncedAt, refresh } =
     useStoreData()
   const { notice, notifySuccess, notifyError, clear } = useNotice()
   const [search, setSearch] = useState('')
+  const [stockFilter, setStockFilter] = useState('all')
   const [edits, setEdits] = useState({})
   const [savingId, setSavingId] = useState(null)
 
@@ -24,17 +42,45 @@ export default function Stock() {
   const [bulkText, setBulkText] = useState('')
   const [bulkResults, setBulkResults] = useState([])
 
+  const [historyTarget, setHistoryTarget] = useState(null)
+  const [movements, setMovements] = useState([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState('')
+
+  const rows = useMemo(
+    () =>
+      (variants ?? []).map((variant) => ({
+        variant,
+        label: variantLabel(variant),
+        hasCost: toNumber(costsByProduct[variant.product_id]) > 0,
+      })),
+    [variants, costsByProduct],
+  )
+
+  const counts = useMemo(
+    () => ({
+      all: rows.length,
+      out: rows.filter((row) => toNumber(row.variant.stock_quantity) === 0).length,
+      low: rows.filter((row) => {
+        const stock = toNumber(row.variant.stock_quantity)
+        return stock > 0 && stock < 5
+      }).length,
+      noCost: rows.filter((row) => !row.hasCost).length,
+    }),
+    [rows],
+  )
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    const rows = (variants ?? []).map((variant) => ({
-      variant,
-      label: variantLabel(variant),
-      hasCost: toNumber(costsByProduct[variant.product_id]) > 0,
-    }))
-    return q
-      ? rows.filter((row) => row.label.toLowerCase().includes(q))
-      : rows
-  }, [variants, search, costsByProduct])
+    return rows.filter((row) => {
+      if (q && !row.label.toLowerCase().includes(q)) return false
+      const stock = toNumber(row.variant.stock_quantity)
+      if (stockFilter === 'out' && stock !== 0) return false
+      if (stockFilter === 'low' && !(stock > 0 && stock < 5)) return false
+      if (stockFilter === 'noCost' && row.hasCost) return false
+      return true
+    })
+  }, [rows, search, stockFilter])
 
   function setEdit(id, value) {
     setEdits((prev) => ({ ...prev, [id]: value }))
@@ -126,6 +172,21 @@ export default function Stock() {
     else notifyError(summary)
   }
 
+  async function openHistory(variant) {
+    setHistoryTarget(variant ?? 'all')
+    setHistoryLoading(true)
+    setHistoryError('')
+    setMovements([])
+    try {
+      const data = await fetchStockMovements({ variantId: variant?.id })
+      setMovements(data)
+    } catch (err) {
+      setHistoryError(err.message ?? 'No se pudo cargar el historial.')
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
+
   if (loading) return <Spinner />
 
   if (error) {
@@ -152,9 +213,24 @@ export default function Stock() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
+          <button type="button" className="btn btn-ghost" onClick={() => openHistory(null)}>
+            Historial
+          </button>
           <button type="button" className="btn btn-primary" onClick={() => setBulkOpen(!bulkOpen)}>
             {bulkOpen ? 'Cerrar carga masiva' : 'Carga masiva'}
           </button>
+        </div>
+        <div className={styles.filters}>
+          {FILTERS.map((filter) => (
+            <button
+              key={filter.value}
+              type="button"
+              className={`${styles.filter} ${stockFilter === filter.value ? styles.filterActive : ''}`}
+              onClick={() => setStockFilter(filter.value)}
+            >
+              {filter.label} <span className={styles.filterCount}>{counts[filter.value]}</span>
+            </button>
+          ))}
         </div>
         <p className={styles.count}>{filtered.length} variantes</p>
       </Card>
@@ -224,19 +300,79 @@ export default function Stock() {
               </td>
               <td>{hasCost ? formatMoney(costsByProduct[variant.product_id]) : <Badge tone="red">Sin costo</Badge>}</td>
               <td className={styles.actionCell}>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={!changed || savingId === variant.id}
-                  onClick={() => handleSave(variant)}
-                >
-                  {savingId === variant.id ? '…' : 'Guardar'}
-                </button>
+                <div className={styles.rowActions}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => openHistory(variant)}
+                  >
+                    Historial
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={!changed || savingId === variant.id}
+                    onClick={() => handleSave(variant)}
+                  >
+                    {savingId === variant.id ? '…' : 'Guardar'}
+                  </button>
+                </div>
               </td>
             </tr>
           )
         })}
       </Table>
+
+      <Modal
+        title={
+          historyTarget === 'all'
+            ? 'Historial de stock'
+            : historyTarget
+              ? `Historial · ${variantLabel(historyTarget)}`
+              : 'Historial'
+        }
+        open={historyTarget !== null}
+        onClose={() => setHistoryTarget(null)}
+        footer={
+          <button type="button" className="btn btn-ghost" onClick={() => setHistoryTarget(null)}>
+            Cerrar
+          </button>
+        }
+      >
+        {historyLoading && <p className={styles.empty}>Cargando…</p>}
+        {historyError && <div className="alert alert-error">{historyError}</div>}
+        {!historyLoading && !historyError && movements.length === 0 && (
+          <p className={styles.empty}>Sin movimientos registrados.</p>
+        )}
+        {!historyLoading && !historyError && movements.length > 0 && (
+          <div className={styles.historyList}>
+            {movements.map((movement) => {
+              const variant = movement.product_variants
+              return (
+                <div key={movement.id} className={styles.historyRow}>
+                  <div className={styles.historyMain}>
+                    <strong>{REASON_LABELS[movement.reason] ?? movement.reason}</strong>
+                    <div className={styles.sub}>
+                      {historyTarget === 'all' && variant ? `${variantLabel(variant)} · ` : ''}
+                      {movement.previous_stock ?? '—'} → {movement.new_stock}
+                      {movement.order_id ? ` · Pedido ${movement.order_id.slice(0, 8)}` : ''}
+                    </div>
+                  </div>
+                  <div className={styles.historyMeta}>
+                    <span className={movement.delta >= 0 ? styles.deltaUp : styles.deltaDown}>
+                      {movement.delta > 0 ? '+' : ''}
+                      {movement.delta}
+                    </span>
+                    <div className={styles.sub}>
+                      {movement.created_by_email ?? 'Tienda'} · {formatDate(movement.created_at)}
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </Modal>
     </div>
   )
 }

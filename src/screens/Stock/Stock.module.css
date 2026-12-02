@@ -27,6 +27,11 @@
   color: var(--text-muted);
 }
 
+.sub {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
 .bulkHint {
   font-size: 13.5px;
   color: var(--text-muted);
@@ -76,4 +81,97 @@
 .actionCell {
   text-align: right;
   white-space: nowrap;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.filter:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.filterActive {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.filterActive:hover {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: #ffffff;
+}
+
+.filterCount {
+  font-size: 11.5px;
+  opacity: 0.8;
+}
+
+.rowActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.historyList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.historyRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.historyMain {
+  min-width: 0;
+}
+
+.historyMeta {
+  flex-shrink: 0;
+  text-align: right;
+}
+
+.deltaUp {
+  color: var(--green);
+  font-weight: 700;
+}
+
+.deltaDown {
+  color: var(--red);
+  font-weight: 700;
+}
+
+.empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
 }
