@@ -88,7 +88,7 @@ export async function fetchVariants() {
   return fetchAll(() =>
     supabase
       .from('product_variants')
-      .select('*, products (name, category, images)')
+      .select('*, products (name, category, images, is_active)')
       .order('created_at', { ascending: false })
       .order('id', { ascending: false }),
   )

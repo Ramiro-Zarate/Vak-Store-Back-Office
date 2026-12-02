@@ -40,11 +40,16 @@ export default function NewSaleForm({ variants, shippingMethods, onClose, onCrea
     const q = variantQuery.trim().toLowerCase()
     if (!q) return []
     return (variants ?? [])
+      .filter((variant) => variant.products && variant.products.is_active !== false)
       .filter((variant) => variantLabel(variant).toLowerCase().includes(q))
       .slice(0, 15)
   }, [variants, variantQuery])
 
   function addItem(variant) {
+    if (!variant.products || variant.products.is_active === false) {
+      setVariantQuery('')
+      return
+    }
     if (toNumber(variant.stock_quantity) <= 0) {
       setVariantQuery('')
       return
@@ -195,6 +200,8 @@ export default function NewSaleForm({ variants, shippingMethods, onClose, onCrea
             </div>
           )}
         </div>
+
+        <p className={styles.hint}>Solo se muestran productos activos.</p>
 
         {items.length === 0 && (
           <p className={styles.noItems}>Todavía no hay items cargados.</p>

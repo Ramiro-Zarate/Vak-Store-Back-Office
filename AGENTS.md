@@ -92,6 +92,7 @@ Dashboard (KPIs + gráfica) y Reportes cuentan **únicamente** pedidos con statu
 - La cancelación usa `back_office_cancel_manual_sale`: marca la orden como `cancelled` y devuelve el stock en una transacción.
 - Se identifican por el helper `isManualOrder`: orden sin `payment_intent_id`, sin `bank_info_snapshot` y sin `payment_status` (la tienda siempre setea `payment_status` al crear, incluso en `pending`; el back office nunca lo escribe).
 - Métodos de envío: `retira_local` (costo $0), `motomensajeria`, más los registros de `shipping_methods`.
+- El buscador de items solo muestra variantes de **productos activos**; los inactivos no se pueden vender desde la UI (sí se ven en Productos y Stock).
 - Si no se corrió `stock_functions.sql`, la app muestra un error explicando que falta el script.
 
 ### Alta de productos y variantes (pantalla Productos)
