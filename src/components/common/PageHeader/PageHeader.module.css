@@ -20,6 +20,17 @@
   text-wrap: balance;
 }
 
+.title::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 10px;
+  vertical-align: 0.1em;
+  background: var(--accent);
+  border-radius: 1px;
+}
+
 .subtitle {
   font-size: 13.5px;
   color: var(--text-muted);

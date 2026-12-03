@@ -48,7 +48,7 @@
 }
 
 .detailRow td {
-  background: #f6f7fb;
+  background: var(--surface-2);
   padding: 16px 20px;
 }
 
