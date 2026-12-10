@@ -203,6 +203,18 @@ export async function updateVariant(variantId, fields) {
   return data
 }
 
+export async function moveVariant(variantId, productId) {
+  const { data, error } = await supabase
+    .from('product_variants')
+    .update({ product_id: productId, updated_at: new Date().toISOString() })
+    .eq('id', variantId)
+    .select()
+    .single()
+
+  if (error) throw withVariantHint(error)
+  return data
+}
+
 export async function fetchStockMovements({ variantId, limit = 100 } = {}) {
   let query = supabase
     .from('stock_movements')

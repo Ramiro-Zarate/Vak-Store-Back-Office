@@ -1,3 +1,11 @@
+import { normalizeText } from './catalog'
+
+export function variantCombo(variant) {
+  return [variant.version, variant.size, variant.club, variant.league]
+    .map((value) => normalizeText(value).toLowerCase())
+    .join('|')
+}
+
 export function variantLabel(variant) {
   const parts = [
     variant.products?.name,

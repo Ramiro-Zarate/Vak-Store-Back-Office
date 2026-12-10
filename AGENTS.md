@@ -96,13 +96,15 @@ Dashboard (KPIs + gráfica) y Reportes cuentan **únicamente** pedidos con statu
 - Si no se corrió `stock_functions.sql`, la app muestra un error explicando que falta el script.
 
 ### Alta de productos y variantes (pantalla Productos)
-- El back office puede **crear y editar productos** y **gestionar variantes**: botón **"＋ Nuevo producto"** en la toolbar, y por producto **"Variantes"** (lista + crear/editar), **"Editar"** (producto) y el costo.
-- Los inserts/updates pasan por `createProduct`, `updateProduct`, `createVariant` y `updateVariant` (`src/lib/api.js`), que normalizan nombre, categoría, club y liga.
+- El back office puede **crear y editar productos** y **gestionar variantes**: botón **"＋ Nuevo producto"** en la toolbar, y por producto **"Variantes"** (panel inline debajo de la fila + crear/editar), **"Editar"** (producto) y el costo.
+- El panel de variantes (`VariantsPanel.jsx`) se abre **dentro de la tabla**, en una fila expandida debajo del producto; no usa modal y se agrupa por `product_variants.product_id` (no por nombre, club ni liga).
+- El back office puede **mover una variante a otro producto** (`moveVariant` en `src/lib/api.js`): cambia `product_id`, valida duplicados contra el destino y avisa si el destino está inactivo. El stock y el historial de ventas no se tocan.
+- Los inserts/updates pasan por `createProduct`, `updateProduct`, `createVariant`, `updateVariant` y `moveVariant` (`src/lib/api.js`), que normalizan nombre, categoría, club y liga.
 - La categoría es un select con los valores reales de la tienda: **`camisetas`, `shorts`, `camperas`** (`src/lib/catalog.js`). La tienda filtra por strings exactos; una categoría con otro valor (ej. `camiseta` o con un espacio al final) hace que el producto no aparezca en esa sección.
 - El alta **no pide imágenes**: se cargan desde Supabase (bucket `product-images` + columna `products.images`). La pantalla muestra cuántas imágenes tiene cada producto y permite editar nombre, categoría, descripción y destacado.
 - La variante nueva aparece al instante en Stock (para ajustar stock) y en Ventas (para venderla). El costo se asigna después en Productos (columna "Costo (ARS)").
 - **Anti-duplicados**: la app compara versión + talle + club + liga antes de guardar y muestra un error si ya existe. Además, `variant_integrity.sql` crea un índice único en la base como respaldo.
-- El stock **no se edita desde el modal de variante**: se ajusta en Stock para mantener la protección de conflicto y la auditoría.
+- El stock **no se edita desde el panel de variante**: se ajusta en Stock para mantener la protección de conflicto y la auditoría.
 
 ### Stock, sincronización y normalización
 - Las escrituras de stock usan RPCs atómicas (`setVariantStock` en `src/lib/api.js`), nunca un `UPDATE` con valor absoluto desde una foto vieja.
