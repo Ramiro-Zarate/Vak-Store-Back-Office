@@ -1,7 +1,13 @@
 import { useMemo, useState } from 'react'
 import { useStoreData } from '../../hooks/useStoreData'
 import { useNotice } from '../../hooks/useNotice'
-import { fetchStockMovements, setVariantStock, updateProductActive } from '../../lib/api'
+import {
+  fetchPriceMovements,
+  fetchStockMovements,
+  setVariantStock,
+  updateProductActive,
+  updateVariant,
+} from '../../lib/api'
 import { formatDate, formatMoney, formatTime, toNumber } from '../../lib/format'
 import { variantLabel } from '../../lib/variant'
 import Card from '../../components/common/Card/Card'
@@ -22,6 +28,13 @@ const REASON_LABELS = {
   unknown: 'Sin dato',
 }
 
+const PRICE_REASON_LABELS = {
+  manual: 'Cambio manual',
+  create: 'Precio inicial',
+  web: 'Cambio web',
+  unknown: 'Sin dato',
+}
+
 const FILTERS = [
   { value: 'all', label: 'Todas' },
   { value: 'out', label: 'Sin stock' },
@@ -36,6 +49,7 @@ export default function Stock() {
   const [search, setSearch] = useState('')
   const [stockFilter, setStockFilter] = useState('all')
   const [edits, setEdits] = useState({})
+  const [priceEdits, setPriceEdits] = useState({})
   const [savingId, setSavingId] = useState(null)
 
   const [bulkOpen, setBulkOpen] = useState(false)
@@ -43,7 +57,9 @@ export default function Stock() {
   const [bulkResults, setBulkResults] = useState([])
 
   const [historyTarget, setHistoryTarget] = useState(null)
+  const [historyTab, setHistoryTab] = useState('stock')
   const [movements, setMovements] = useState([])
+  const [priceMovements, setPriceMovements] = useState([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState('')
 
@@ -89,24 +105,59 @@ export default function Stock() {
     setEdits((prev) => ({ ...prev, [id]: value }))
   }
 
+  function setPriceEdit(id, value) {
+    setPriceEdits((prev) => ({ ...prev, [id]: value }))
+  }
+
   async function handleSave(variant) {
-    const raw = edits[variant.id] ?? variant.stock_quantity
-    const qty = Math.max(0, Math.round(toNumber(raw)))
-    const expected = Math.round(toNumber(variant.stock_quantity))
-    setSavingId(variant.id)
+    const currentStock = toNumber(variant.stock_quantity)
+    const currentPrice = toNumber(variant.price)
+    const stockDraft = edits[variant.id]
+    const priceDraft = priceEdits[variant.id]
+    const qty = Math.max(0, Math.round(toNumber(stockDraft)))
+    const nextPrice = toNumber(priceDraft)
+    const stockChanged = stockDraft !== undefined && qty !== Math.round(currentStock)
+    const priceChanged = priceDraft !== undefined && nextPrice !== currentPrice
+
+    if (!stockChanged && !priceChanged) return
+
     clear()
+
+    if (priceChanged && !(nextPrice > 0)) {
+      notifyError('El precio debe ser mayor a 0.')
+      return
+    }
+
+    setSavingId(variant.id)
     try {
-      const result = await setVariantStock(variant.id, qty, expected)
-      setEdits((prev) => ({ ...prev, [variant.id]: undefined }))
-      await refresh()
-      if (result?.conflict) {
-        notifyError(
-          `La web actualizó el stock a ${result.current_stock}. Revisá la cantidad y volvé a guardar.`,
-        )
-        return
+      if (stockChanged) {
+        const result = await setVariantStock(variant.id, qty, Math.round(currentStock))
+        setEdits((prev) => ({ ...prev, [variant.id]: undefined }))
+        if (result?.conflict) {
+          await refresh()
+          notifyError(
+            `La web actualizó el stock a ${result.current_stock}. Revisá la cantidad y volvé a guardar.${
+              priceChanged ? ' No se guardó el precio.' : ''
+            }`,
+          )
+          return
+        }
       }
+
+      if (priceChanged) {
+        await updateVariant(variant.id, { price: nextPrice })
+        setPriceEdits((prev) => ({ ...prev, [variant.id]: undefined }))
+      }
+
+      await refresh()
+
+      const changes = []
+      if (stockChanged) changes.push(`stock a ${qty}`)
+      if (priceChanged) changes.push(`precio a ${formatMoney(nextPrice)}`)
+      const cost = toNumber(costsByProduct[variant.product_id])
+      const belowCost = priceChanged && cost > 0 && nextPrice < cost
       notifySuccess(
-        `Stock de "${variantLabel(variant)}" actualizado a ${result?.new_stock ?? qty}.`,
+        `"${variantLabel(variant)}": ${changes.join(' y ')}.${belowCost ? ` Ojo: quedó por debajo del costo (${formatMoney(cost)}).` : ''}`,
       )
     } catch (err) {
       notifyError(err.message ?? 'Error al guardar.')
@@ -175,19 +226,38 @@ export default function Stock() {
     else notifyError(summary)
   }
 
-  async function openHistory(variant) {
-    setHistoryTarget(variant ?? 'all')
+  async function loadHistory(tab, target) {
+    const variantId = target && target !== 'all' ? target.id : undefined
     setHistoryLoading(true)
     setHistoryError('')
-    setMovements([])
     try {
-      const data = await fetchStockMovements({ variantId: variant?.id })
-      setMovements(data)
+      if (tab === 'price') {
+        setMovements([])
+        setPriceMovements(await fetchPriceMovements({ variantId }))
+      } else {
+        setPriceMovements([])
+        setMovements(await fetchStockMovements({ variantId }))
+      }
     } catch (err) {
       setHistoryError(err.message ?? 'No se pudo cargar el historial.')
     } finally {
       setHistoryLoading(false)
     }
+  }
+
+  async function openHistory(variant) {
+    const target = variant ?? 'all'
+    setHistoryTarget(target)
+    setHistoryTab('stock')
+    setMovements([])
+    setPriceMovements([])
+    await loadHistory('stock', target)
+  }
+
+  async function changeHistoryTab(tab) {
+    if (tab === historyTab) return
+    setHistoryTab(tab)
+    await loadHistory(tab, historyTarget)
   }
 
   async function handleToggleProduct() {
@@ -211,6 +281,17 @@ export default function Stock() {
   const toggleProductVariantCount = toggleTarget
     ? (variants ?? []).filter((variant) => variant.product_id === toggleTarget.product_id).length
     : 0
+
+  const historyVariantLabel =
+    historyTarget && historyTarget !== 'all' ? variantLabel(historyTarget) : ''
+  const historyTitle =
+    historyTab === 'price'
+      ? historyVariantLabel
+        ? `Precios · ${historyVariantLabel}`
+        : 'Historial de precios'
+      : historyVariantLabel
+        ? `Historial · ${historyVariantLabel}`
+        : 'Historial de stock'
 
   if (loading) return <Spinner />
 
@@ -296,12 +377,16 @@ export default function Stock() {
 
       <Notice notice={notice} />
 
-      <Table columns={['Producto', 'Variante', 'Precio', 'Stock actual', 'Nuevo stock', 'Costo cargado', '']}>
+      <Table columns={['Producto', 'Variante', 'Precio (ARS)', 'Stock actual', 'Nuevo stock', 'Costo cargado', '']}>
         {filtered.map(({ variant, hasCost }) => {
           const current = toNumber(variant.stock_quantity)
           const draft = edits[variant.id]
           const next = draft === undefined ? null : Math.max(0, Math.round(toNumber(draft)))
-          const changed = next !== null && next !== current
+          const currentPrice = toNumber(variant.price)
+          const priceDraft = priceEdits[variant.id]
+          const nextPrice = priceDraft === undefined ? null : toNumber(priceDraft)
+          const priceChanged = nextPrice !== null && nextPrice !== currentPrice
+          const changed = (next !== null && next !== current) || priceChanged
 
           return (
             <tr key={variant.id}>
@@ -314,7 +399,17 @@ export default function Stock() {
                 )}
               </td>
               <td className={styles.mono}>{variantLabel(variant)}</td>
-              <td>{formatMoney(variant.price)}</td>
+              <td className={styles.priceCell}>
+                <input
+                  className="input"
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={priceDraft === undefined ? '' : priceDraft}
+                  placeholder={formatMoney(currentPrice)}
+                  onChange={(e) => setPriceEdit(variant.id, e.target.value)}
+                />
+              </td>
               <td>
                 <Badge tone={current === 0 ? 'red' : current < 5 ? 'amber' : 'green'}>
                   {current}
@@ -370,13 +465,7 @@ export default function Stock() {
       </Table>
 
       <Modal
-        title={
-          historyTarget === 'all'
-            ? 'Historial de stock'
-            : historyTarget
-              ? `Historial · ${variantLabel(historyTarget)}`
-              : 'Historial'
-        }
+        title={historyTitle}
         open={historyTarget !== null}
         onClose={() => setHistoryTarget(null)}
         footer={
@@ -385,12 +474,29 @@ export default function Stock() {
           </button>
         }
       >
+        <div className={styles.historyTabs}>
+          <button
+            type="button"
+            className={`${styles.historyTab} ${historyTab === 'stock' ? styles.historyTabActive : ''}`}
+            onClick={() => changeHistoryTab('stock')}
+          >
+            Stock
+          </button>
+          <button
+            type="button"
+            className={`${styles.historyTab} ${historyTab === 'price' ? styles.historyTabActive : ''}`}
+            onClick={() => changeHistoryTab('price')}
+          >
+            Precios
+          </button>
+        </div>
+
         {historyLoading && <p className={styles.empty}>Cargando…</p>}
         {historyError && <div className="alert alert-error">{historyError}</div>}
-        {!historyLoading && !historyError && movements.length === 0 && (
+        {!historyLoading && !historyError && historyTab === 'stock' && movements.length === 0 && (
           <p className={styles.empty}>Sin movimientos registrados.</p>
         )}
-        {!historyLoading && !historyError && movements.length > 0 && (
+        {!historyLoading && !historyError && historyTab === 'stock' && movements.length > 0 && (
           <div className={styles.historyList}>
             {movements.map((movement) => {
               const variant = movement.product_variants
@@ -408,6 +514,39 @@ export default function Stock() {
                     <span className={movement.delta >= 0 ? styles.deltaUp : styles.deltaDown}>
                       {movement.delta > 0 ? '+' : ''}
                       {movement.delta}
+                    </span>
+                    <div className={styles.sub}>
+                      {movement.created_by_email ?? 'Tienda'} · {formatDate(movement.created_at)}
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+        {!historyLoading && !historyError && historyTab === 'price' && priceMovements.length === 0 && (
+          <p className={styles.empty}>Sin cambios de precio registrados.</p>
+        )}
+        {!historyLoading && !historyError && historyTab === 'price' && priceMovements.length > 0 && (
+          <div className={styles.historyList}>
+            {priceMovements.map((movement) => {
+              const variant = movement.product_variants
+              return (
+                <div key={movement.id} className={styles.historyRow}>
+                  <div className={styles.historyMain}>
+                    <strong>{PRICE_REASON_LABELS[movement.reason] ?? movement.reason}</strong>
+                    <div className={styles.sub}>
+                      {historyTarget === 'all' && variant ? `${variantLabel(variant)} · ` : ''}
+                      {movement.previous_price === null || movement.previous_price === undefined
+                        ? '—'
+                        : formatMoney(movement.previous_price)}{' '}
+                      → {formatMoney(movement.new_price)}
+                    </div>
+                  </div>
+                  <div className={styles.historyMeta}>
+                    <span className={movement.delta >= 0 ? styles.deltaUp : styles.deltaDown}>
+                      {movement.delta > 0 ? '+' : ''}
+                      {formatMoney(movement.delta)}
                     </span>
                     <div className={styles.sub}>
                       {movement.created_by_email ?? 'Tienda'} · {formatDate(movement.created_at)}

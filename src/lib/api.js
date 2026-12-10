@@ -236,6 +236,27 @@ export async function fetchStockMovements({ variantId, limit = 100 } = {}) {
   return data ?? []
 }
 
+export async function fetchPriceMovements({ variantId, limit = 100 } = {}) {
+  let query = supabase
+    .from('price_movements')
+    .select('*, product_variants (version, size, club, league, products (name))')
+    .order('created_at', { ascending: false })
+    .limit(limit)
+
+  if (variantId) query = query.eq('variant_id', variantId)
+
+  const { data, error } = await query
+
+  if (error) {
+    if (error.code === 'PGRST205') {
+      throw new Error('Falta correr supabase/price_audit.sql en Supabase.')
+    }
+    throw error
+  }
+
+  return data ?? []
+}
+
 export async function fetchCosts() {
   return fetchAll(() => supabase.from('product_costs').select('*'))
 }

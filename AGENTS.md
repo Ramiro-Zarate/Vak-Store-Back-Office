@@ -57,6 +57,7 @@ Campos clave:
 - `stock_functions.sql`: crea las funciones atómicas `back_office_set_variant_stock`, `back_office_create_manual_sale` y `back_office_cancel_manual_sale`. Son la única vía de escritura de stock y ventas manuales desde el back office. **Aditivo**: solo agrega funciones. Requiere `migration.sql` + `rls_back_office.sql`.
 - `normalize_catalog.sql`: normaliza datos del catálogo (categorías, clubes, ligas, nombres, descripciones, estado histórico `await_payment` y variantes huérfanas). **Solo actualiza datos, no toca el esquema.** Es idempotente.
 - `stock_audit.sql`: crea la tabla `stock_movements` y el trigger `product_variants_stock_audit`, que registra **todos** los cambios de stock (incluidos los de la tienda). **Aditivo**: solo agrega tabla, índices, políticas y trigger.
+- `price_audit.sql`: crea la tabla `price_movements` y el trigger `product_variants_price_audit`, que registra **todos** los cambios de `product_variants.price` (back office y tienda). **Aditivo**: solo agrega tabla, índices, políticas y trigger.
 - `variant_integrity.sql`: crea el índice único `product_variants_unique_combo` para impedir variantes duplicadas (mismo producto + versión + talle + club + liga). **Aditivo**: solo agrega un índice.
 
 ## Reglas de negocio
@@ -116,7 +117,9 @@ Dashboard (KPIs + gráfica) y Reportes cuentan **únicamente** pedidos con statu
 - **Auditoría**: el trigger `product_variants_stock_audit` registra cada cambio en `stock_movements` con `previous_stock`, `new_stock`, `delta`, `reason`, `order_id`, `created_by_email` y `created_at`. También registra las ventas de la web (`reason = web`).
 - Motivos: `manual` (ajuste en Stock), `sale` (venta manual), `cancel` (cancelación), `create` (alta de variante), `web` (tienda).
 - Las RPC setean `app.stock_reason` y `app.stock_order_id` con `set_config(..., true)` antes de tocar el stock; el trigger los lee. Si no están seteados, usa `create` para INSERT y `web` para UPDATE.
-- En Stock, **Historial** (global en la toolbar o por variante) muestra los últimos 100 movimientos. La tabla es **solo lectura** para admins: no se puede editar ni borrar desde el cliente.
+- En Stock, **Historial** (global en la toolbar o por variante) muestra los últimos 100 movimientos, con pestañas **Stock** y **Precios**. La tabla es **solo lectura** para admins: no se puede editar ni borrar desde el cliente.
+- En Stock, la columna **Precio (ARS)** es editable inline: el botón **Guardar** de la fila guarda stock y/o precio. Si el stock cambió y hay conflicto con la web, no se guarda el precio. El precio se valida `> 0` y se avisa si queda por debajo del costo.
+- **Auditoría de precio**: el trigger `product_variants_price_audit` registra cada cambio en `price_movements` (`previous_price`, `new_price`, `delta`, `reason`, `created_by_email`, `created_at`). Motivos: `manual` (back office), `create` (alta de variante), `web` (fuera del back office). Se puede forzar con `app.price_reason` vía `set_config(..., true)`.
 - Desde Stock también se puede **activar/desactivar el producto completo** (con confirmación). Afecta a todas sus variantes: el stock se conserva y el producto se oculta de la web y de Ventas. Los productos inactivos siguen visibles en Stock con el badge **Inactivo**.
 - Categorías canónicas: `camisetas`, `shorts`, `camperas`. Versiones: `fan`, `jugador`, `retro`. Talles sugeridos: XS…3XL. Ligas canónicas en `src/lib/catalog.js`.
 - `normalize_catalog.sql` deja los datos existentes alineados con esas reglas.
@@ -171,7 +174,7 @@ Rutas: `/login` → `/` (Dashboard), `/ventas`, `/pedidos`, `/stock`, `/producto
 - **Regla `react-hooks/set-state-in-effect`**: en los hooks de fetch, declarar `load()` dentro del `useEffect` (con flag `cancelled`) y guardarla en un `loadRef`. El efecto la llama; `refresh()` llama a `loadRef.current()` para refrescar sin bloquear la pantalla. Para el polling, un `reloadKey` incrementa y vuelve a disparar el efecto. No llamar funciones que setean estado sincrónicamente dentro del efecto.
 - **Paginación**: `fetchAll` en `src/lib/api.js` pagina de a 1000 para no quedar atado al límite de PostgREST.
 - **Stock**: no volver a escribir `stock_quantity` con un valor absoluto leído de la UI. Usar siempre `setVariantStock` (RPC con `expected_stock`) o las funciones de venta/cancelación.
-- **Auditoría**: el trigger `product_variants_stock_audit` registra todo cambio de stock. Las RPC setean `app.stock_reason` y `app.stock_order_id`; si agregás otra vía de escritura, seteá esas variables para que el historial tenga el motivo correcto.
+- **Auditoría**: el trigger `product_variants_stock_audit` registra todo cambio de stock y `product_variants_price_audit` todo cambio de precio. Las RPC setean `app.stock_reason` y `app.stock_order_id`; si agregás otra vía de escritura, seteá esas variables para que el historial tenga el motivo correcto.
 - **Variantes**: no duplicar producto + versión + talle + club + liga. La app valida y `variant_integrity.sql` lo bloquea en la base.
 - **Rutas relativas**: desde `src/screens/X/` los componentes comunes van a `../../components/common/...`.
 - **Windows / FS case-insensitive**: `context/auth.js` y `context/AuthContext.jsx` son archivos distintos; no renombrarlos de forma ambigua.
@@ -188,8 +191,9 @@ Rutas: `/login` → `/` (Dashboard), `/ventas`, `/pedidos`, `/stock`, `/producto
 7. Para que stock y ventas manuales sean atómicos: correr `supabase/stock_functions.sql`. **La app nueva no funciona sin esto.**
 8. Para alinear los datos existentes (categorías, clubes, ligas, descripciones, huérfanas): correr `supabase/normalize_catalog.sql`.
 9. Para auditar stock e historial: correr `supabase/stock_audit.sql`.
-10. Para bloquear variantes duplicadas: correr `supabase/variant_integrity.sql` (primero revisar el SELECT de duplicados).
-11. Si venís de una versión anterior: volver a correr `supabase/stock_functions.sql` (agrega el contexto de auditoría).
+10. Para auditar cambios de precio: correr `supabase/price_audit.sql`.
+11. Para bloquear variantes duplicadas: correr `supabase/variant_integrity.sql` (primero revisar el SELECT de duplicados).
+12. Si venís de una versión anterior: volver a correr `supabase/stock_functions.sql` (agrega el contexto de auditoría).
 
 ## Deploy (Vercel, en producción)
 
@@ -199,4 +203,4 @@ Rutas: `/login` → `/` (Dashboard), `/ventas`, `/pedidos`, `/stock`, `/producto
 - Variables en Vercel (Settings → Environment Variables, cargadas **antes** del build): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_ADMIN_EMAILS`. Si faltan, el build compila pero la app queda en blanco en runtime.
 - Supabase Auth: la **Site URL** queda con el dominio de la tienda online (el back office no la necesita: el login es email+contraseña sin redirecciones). Opcional: agregar el dominio del back office a *Redirect URLs*.
 - Cada `git push` a `main` redeployea solo. El login solo deja entrar a los 2 emails admin.
-- **Antes de deployar cambios de stock**: correr `supabase/stock_audit.sql`, `supabase/variant_integrity.sql` y volver a correr `supabase/stock_functions.sql`. Si falta `stock_audit.sql`, el botón Historial muestra un error claro; si falta el `stock_functions.sql` actualizado, los motivos de auditoría salen como `web`.
+- **Antes de deployar cambios de stock o precio**: correr `supabase/stock_audit.sql`, `supabase/price_audit.sql`, `supabase/variant_integrity.sql` y volver a correr `supabase/stock_functions.sql`. Si falta `stock_audit.sql` o `price_audit.sql`, el botón Historial muestra un error claro; si falta el `stock_functions.sql` actualizado, los motivos de auditoría salen como `web`.
